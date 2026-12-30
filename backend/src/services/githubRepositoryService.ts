@@ -2,11 +2,11 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import crypto from "crypto";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import { ProjectStorageService } from "./projectStorageService";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface IGithubRepoMetadata {
   valid: boolean;
@@ -115,33 +115,34 @@ export class GithubRepositoryService {
     try {
       fs.mkdirSync(tempAcquisitionDir, { recursive: true });
 
-      // Sanitize branch name if provided
-      let branchArg = "";
+      // Validate branch names rather than silently rewriting a user-supplied ref.
+      const gitArgs: string[] = [];
       if (targetBranch && typeof targetBranch === "string") {
-        const cleanBranch = targetBranch.trim().replace(/[^a-zA-Z0-9/_.\-]/g, "");
-        if (cleanBranch) {
-          branchArg = `-b "${cleanBranch}"`;
-        }
+        const cleanBranch = targetBranch.trim();
+        const validBranch = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(cleanBranch) &&
+          !cleanBranch.includes("..") && !cleanBranch.includes("//") &&
+          !cleanBranch.endsWith("/") && !cleanBranch.endsWith(".") &&
+          !cleanBranch.includes("@{");
+        if (!validBranch) throw new Error("Invalid Git branch name.");
+        gitArgs.push("-b", cleanBranch);
       }
 
-      // Safe authentication using http.extraHeader if GITHUB_TOKEN is present
+      // Use argument-based execution; repository URL, branch, and token are never shell-interpolated.
       const token = process.env.GITHUB_TOKEN?.trim();
-      const authHeader = token ? `-c http.extraHeader="Authorization: Bearer ${token}"` : "";
-
-      const cloneCmd = `git ${authHeader} clone --depth 1 ${branchArg} "${meta.normalizedUrl}.git" "${tempAcquisitionDir}"`;
-
-      // Execute controlled git clone with timeout
-      await execAsync(cloneCmd, {
+      const authArgs = token ? ["-c", `http.extraHeader=Authorization: Bearer ${token}`] : [];
+      await execFileAsync("git", [...authArgs, "clone", "--depth", "1", ...gitArgs, `${meta.normalizedUrl}.git`, tempAcquisitionDir], {
         timeout: 60000,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, // Avoid hanging on auth prompts
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        windowsHide: true,
       });
 
       // Resolve exact commit SHA
       let commitSha = "";
       try {
-        const { stdout } = await execAsync(`git rev-parse HEAD`, {
+        const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], {
           cwd: tempAcquisitionDir,
           timeout: 5000,
+          windowsHide: true,
         });
         commitSha = stdout.trim();
       } catch (err) {
@@ -151,9 +152,10 @@ export class GithubRepositoryService {
       // Resolve current branch
       let branch = targetBranch || "main";
       try {
-        const { stdout } = await execAsync(`git rev-parse --abbrev-ref HEAD`, {
+        const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
           cwd: tempAcquisitionDir,
           timeout: 5000,
+          windowsHide: true,
         });
         const detected = stdout.trim();
         if (detected && detected !== "HEAD") {
@@ -202,14 +204,16 @@ export class GithubRepositoryService {
       throw new Error(meta.error || "Invalid GitHub repository URL.");
     }
 
-    const cleanBranch = branch.trim().replace(/[^a-zA-Z0-9/_.\-]/g, "") || "HEAD";
+    const cleanBranch = branch.trim() || "HEAD";
+    if (cleanBranch !== "HEAD" && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(cleanBranch)) {
+      throw new Error("Invalid Git branch name.");
+    }
     const token = process.env.GITHUB_TOKEN?.trim();
-    const authHeader = token ? `-c http.extraHeader="Authorization: Bearer ${token}"` : "";
-    const lsRemoteCmd = `git ${authHeader} ls-remote "${meta.normalizedUrl}.git" "${cleanBranch}"`;
-
-    const { stdout } = await execAsync(lsRemoteCmd, {
+    const authArgs = token ? ["-c", `http.extraHeader=Authorization: Bearer ${token}`] : [];
+    const { stdout } = await execFileAsync("git", [...authArgs, "ls-remote", `${meta.normalizedUrl}.git`, cleanBranch], {
       timeout: 15000,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      windowsHide: true,
     });
 
     const lines = stdout.trim().split("\n");

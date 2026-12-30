@@ -70,13 +70,14 @@ export class SLOViolationClassifier {
   ];
 
   private static scaler: Record<string, FeatureScaler> = {
-    cpuUsage: { mean: 55.78, stdDev: 22.41 },
-    memoryUsage: { mean: 58.12, stdDev: 18.94 },
-    p95Latency: { mean: 1.34, stdDev: 1.15 },
-    errorRate: { mean: 1.82, stdDev: 3.12 },
-    requestRate: { mean: 585.4, stdDev: 462.8 },
-    dbPoolUsage: { mean: 53.64, stdDev: 27.85 },
-    deploymentChanged: { mean: 0.22, stdDev: 0.41 },
+    // Keep the embedded fallback identical to ml-service/data/trained_model.json.
+    cpuUsage: { mean: 57.2225, stdDev: 23.6169 },
+    memoryUsage: { mean: 61.0535, stdDev: 19.3325 },
+    p95Latency: { mean: 1.395, stdDev: 1.3866 },
+    errorRate: { mean: 1.7331, stdDev: 3.1939 },
+    requestRate: { mean: 575.5108, stdDev: 470.6762 },
+    dbPoolUsage: { mean: 52.8612, stdDev: 27.5846 },
+    deploymentChanged: { mean: 0.2425, stdDev: 0.4286 },
   };
 
   private static coefficients: Record<string, number> = {

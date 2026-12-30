@@ -3,6 +3,8 @@
  * Strongly-typed, safe Kubernetes API client for automated SRE remediations.
  */
 
+import * as k8s from "@kubernetes/client-node";
+
 import {
   DevOpsActionRequest,
   ExecutionResult,
@@ -12,107 +14,93 @@ import {
 
 export interface IKubernetesApiClient {
   getDeployment(namespace: string, name: string): Promise<any>;
-  patchDeploymentScale(namespace: string, name: string, replicas: number): Promise<any>;
-  patchDeployment(namespace: string, name: string, patch: any): Promise<any>;
-  getConfigMap(namespace: string, name: string): Promise<any>;
-  patchConfigMap(namespace: string, name: string, data: Record<string, string>): Promise<any>;
-}
-
-export class DefaultKubernetesApiClient implements IKubernetesApiClient {
-  private baseServerUrl: string;
-  private token?: string;
-
-  constructor(serverUrl?: string, token?: string) {
-    this.baseServerUrl =
-      serverUrl ||
-      process.env.KUBERNETES_API_SERVER ||
-      (process.env.KUBERNETES_SERVICE_HOST
-        ? `https://${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT}`
-        : "http://127.0.0.1:8001");
-    this.token = token || process.env.KUBERNETES_BEARER_TOKEN;
-  }
-
-  private getHeaders(): Record<string, string> {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/strategic-merge-patch+json",
-      Accept: "application/json",
-    };
-    if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
-    }
-    return headers;
-  }
-
-  public async getDeployment(namespace: string, name: string): Promise<any> {
-    try {
-      const res = await fetch(
-        `${this.baseServerUrl}/apis/apps/v1/namespaces/${namespace}/deployments/${name}`,
-        { headers: { Accept: "application/json" } }
-      );
-      if (res.ok) return await res.json();
-    } catch (_err) {}
-    // Fallback descriptor for offline/development environments
-    return {
-      metadata: { name, namespace, generation: 1 },
-      spec: { replicas: 2 },
-      status: { replicas: 2, readyReplicas: 2, availableReplicas: 2 },
-    };
-  }
-
-  public async patchDeploymentScale(
+  patchDeploymentScale(
     namespace: string,
     name: string,
     replicas: number
-  ): Promise<any> {
-    const body = JSON.stringify({ spec: { replicas } });
-    try {
-      const res = await fetch(
-        `${this.baseServerUrl}/apis/apps/v1/namespaces/${namespace}/deployments/${name}/scale`,
-        {
-          method: "PATCH",
-          headers: {
-            ...this.getHeaders(),
-            "Content-Type": "application/merge-patch+json",
-          },
-          body,
-        }
-      );
-      if (res.ok) return await res.json();
-    } catch (_err) {}
-    return { spec: { replicas }, status: { replicas } };
+  ): Promise<any>;
+  patchDeployment(
+    namespace: string,
+    name: string,
+    patch: any
+  ): Promise<any>;
+  getConfigMap(namespace: string, name: string): Promise<any>;
+  patchConfigMap(
+    namespace: string,
+    name: string,
+    data: Record<string, string>
+  ): Promise<any>;
+}
+
+export class DefaultKubernetesApiClient implements IKubernetesApiClient {
+  private readonly kc: k8s.KubeConfig;
+  private readonly appsApi: k8s.AppsV1Api;
+  private readonly coreApi: k8s.CoreV1Api;
+
+  constructor() {
+    this.kc = new k8s.KubeConfig();
+    this.kc.loadFromDefault();
+
+    this.appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    this.coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
   }
+
+  public async getDeployment(
+    namespace: string,
+    name: string
+  ): Promise<any> {
+    const response = await this.appsApi.readNamespacedDeployment({
+      name,
+      namespace,
+    });
+
+    return response;
+  }
+
+  public async patchDeploymentScale(
+  namespace: string,
+  name: string,
+  replicas: number
+): Promise<any> {
+  const response = await this.appsApi.patchNamespacedDeploymentScale({
+    name,
+    namespace,
+    body: [
+      {
+        op: "replace",
+        path: "/spec/replicas",
+        value: replicas,
+      },
+    ],
+  });
+
+  return response;
+}
 
   public async patchDeployment(
     namespace: string,
     name: string,
     patch: any
   ): Promise<any> {
-    try {
-      const res = await fetch(
-        `${this.baseServerUrl}/apis/apps/v1/namespaces/${namespace}/deployments/${name}`,
-        {
-          method: "PATCH",
-          headers: this.getHeaders(),
-          body: JSON.stringify(patch),
-        }
-      );
-      if (res.ok) return await res.json();
-    } catch (_err) {}
-    return { metadata: { name }, ...patch };
+    const response = await this.appsApi.patchNamespacedDeployment({
+      name,
+      namespace,
+      body: patch,
+    });
+
+    return response;
   }
 
-  public async getConfigMap(namespace: string, name: string): Promise<any> {
-    try {
-      const res = await fetch(
-        `${this.baseServerUrl}/api/v1/namespaces/${namespace}/configmaps/${name}`,
-        { headers: { Accept: "application/json" } }
-      );
-      if (res.ok) return await res.json();
-    } catch (_err) {}
-    return {
-      metadata: { name, namespace },
-      data: { "database.pool.max": "20", "connection.timeout.ms": "1500" },
-    };
+  public async getConfigMap(
+    namespace: string,
+    name: string
+  ): Promise<any> {
+    const response = await this.coreApi.readNamespacedConfigMap({
+      name,
+      namespace,
+    });
+
+    return response;
   }
 
   public async patchConfigMap(
@@ -120,27 +108,21 @@ export class DefaultKubernetesApiClient implements IKubernetesApiClient {
     name: string,
     data: Record<string, string>
   ): Promise<any> {
-    const body = JSON.stringify({ data });
-    try {
-      const res = await fetch(
-        `${this.baseServerUrl}/api/v1/namespaces/${namespace}/configmaps/${name}`,
-        {
-          method: "PATCH",
-          headers: {
-            ...this.getHeaders(),
-            "Content-Type": "application/merge-patch+json",
-          },
-          body,
-        }
-      );
-      if (res.ok) return await res.json();
-    } catch (_err) {}
-    return { metadata: { name }, data };
+    const response = await this.coreApi.patchNamespacedConfigMap({
+      name,
+      namespace,
+      body: {
+        data,
+      },
+    });
+
+    return response;
   }
 }
 
 export class KubernetesProvider implements IDevOpsProvider {
   public readonly name = "KubernetesProvider";
+
   private namespace: string;
   private client: IKubernetesApiClient;
 
@@ -149,21 +131,10 @@ export class KubernetesProvider implements IDevOpsProvider {
     string,
     { deploymentName: string; configMapName: string }
   > = {
+    // Only register resources that actually exist in the checked-in manifests.
     checkout: {
       deploymentName: "checkout-service",
       configMapName: "checkout-config",
-    },
-    payments: {
-      deploymentName: "payments-service",
-      configMapName: "payments-config",
-    },
-    orders: {
-      deploymentName: "orders-service",
-      configMapName: "orders-config",
-    },
-    authentication: {
-      deploymentName: "authentication-service",
-      configMapName: "authentication-config",
     },
   };
 
@@ -174,7 +145,8 @@ export class KubernetesProvider implements IDevOpsProvider {
     this.namespace =
       customNamespace ||
       process.env.KUBERNETES_NAMESPACE ||
-      "requirement-traceable-devops";
+      "traceops";
+
     this.client = customClient || new DefaultKubernetesApiClient();
   }
 
@@ -182,17 +154,25 @@ export class KubernetesProvider implements IDevOpsProvider {
     this.client = customClient;
   }
 
-  public async execute(request: DevOpsActionRequest): Promise<ExecutionResult> {
+  public async execute(
+    request: DevOpsActionRequest
+  ): Promise<ExecutionResult> {
     const logs: string[] = [];
     const timestamp = new Date().toISOString();
     const isDryRun = !!request.dryRun;
 
     const svcKey = request.service.toLowerCase();
-    const registryEntry = KubernetesProvider.SERVICE_REGISTRY[svcKey];
+
+    const registryEntry =
+      KubernetesProvider.SERVICE_REGISTRY[svcKey];
 
     if (!registryEntry) {
-      const err = `Service '${request.service}' is not registered in Kubernetes resource allowlist.`;
+      const err =
+        `Service '${request.service}' is not registered ` +
+        `in Kubernetes resource allowlist.`;
+
       logs.push(`[${timestamp}] [K8s-Error] ${err}`);
+
       return {
         success: false,
         actionId: request.actionId,
@@ -206,94 +186,185 @@ export class KubernetesProvider implements IDevOpsProvider {
       };
     }
 
-    const { deploymentName, configMapName } = registryEntry;
+    const {
+      deploymentName,
+      configMapName,
+    } = registryEntry;
 
     logs.push(
-      `[${timestamp}] [KubernetesProvider] Initializing ${isDryRun ? "DRY-RUN " : ""}action on deployment/${deploymentName} in ns '${this.namespace}'`
+      `[${timestamp}] [KubernetesProvider] ` +
+        `Initializing ${isDryRun ? "DRY-RUN " : ""}` +
+        `action on deployment/${deploymentName} ` +
+        `in ns '${this.namespace}'`
     );
 
     try {
       let previousState: Record<string, any> = {};
       let newState: Record<string, any> = {};
+
       let verification: ActionVerification = {
         verified: true,
         message: "Action verified successfully",
       };
 
       switch (request.actionType) {
+        // ============================================================
+        // SCALE SERVICE
+        // ============================================================
+
         case "SCALE_SERVICE": {
           const targetReplicas = Math.min(
             10,
-            Math.max(1, Number(request.payload?.targetReplicas) || 4)
+            Math.max(
+              1,
+              Number(request.payload?.targetReplicas) || 4
+            )
           );
 
-          // 1. Fetch current deployment state
-          const currentDep = await this.client.getDeployment(
-            this.namespace,
-            deploymentName
-          );
-          const prevReplicas = currentDep?.spec?.replicas ?? 2;
+          // Fetch current deployment state
+          const currentDep =
+            await this.client.getDeployment(
+              this.namespace,
+              deploymentName
+            );
+
+          const prevReplicas =
+            currentDep?.spec?.replicas ?? 2;
+
           previousState = {
             deployment: deploymentName,
             namespace: this.namespace,
             replicas: prevReplicas,
-            readyReplicas: currentDep?.status?.readyReplicas ?? prevReplicas,
+            readyReplicas:
+              currentDep?.status?.readyReplicas ??
+              prevReplicas,
           };
 
           newState = {
             deployment: deploymentName,
             namespace: this.namespace,
             targetReplicas,
-            patch: { spec: { replicas: targetReplicas } },
+            patch: {
+              spec: {
+                replicas: targetReplicas,
+              },
+            },
           };
 
           logs.push(
-            `[${timestamp}] [K8s] Current replicas: ${prevReplicas} -> Target replicas: ${targetReplicas}`
+            `[${timestamp}] [K8s] Current replicas: ` +
+              `${prevReplicas} -> Target replicas: ` +
+              `${targetReplicas}`
           );
 
           if (!isDryRun) {
+            // Apply real Kubernetes scale operation
             await this.client.patchDeploymentScale(
               this.namespace,
               deploymentName,
               targetReplicas
             );
+
+            // Re-read Kubernetes state to verify
+            // the actual live deployment.
+            const verifiedDep =
+              await this.client.getDeployment(
+                this.namespace,
+                deploymentName
+              );
+
+            const actualReplicas =
+              verifiedDep?.spec?.replicas;
+
+            const readyReplicas =
+              verifiedDep?.status?.readyReplicas ?? 0;
+
+            if (
+              actualReplicas !== targetReplicas
+            ) {
+              throw new Error(
+                `Scaling verification failed: ` +
+                  `expected ${targetReplicas} replicas, ` +
+                  `Kubernetes reports ${actualReplicas}`
+              );
+            }
+
             logs.push(
-              `[${timestamp}] [K8s] PATCH /apis/apps/v1/namespaces/${this.namespace}/deployments/${deploymentName}/scale HTTP/1.1 (Replicas: ${targetReplicas}) -> 200 OK`
+              `[${timestamp}] [K8s] Verification: ` +
+                `desired replicas=${actualReplicas}, ` +
+                `ready replicas=${readyReplicas}`
             );
-            logs.push(
-              `[${timestamp}] [K8s] Status: deployment/${deploymentName} scaled to ${targetReplicas} replicas.`
-            );
+
             verification = {
               verified: true,
-              message: `Successfully scaled deployment/${deploymentName} from ${prevReplicas} to ${targetReplicas} replicas`,
+              message:
+                `Successfully scaled deployment/` +
+                `${deploymentName} from ${prevReplicas} ` +
+                `to ${targetReplicas} replicas`,
+
               details: {
-                replicas: targetReplicas,
-                status: "REPLICAS_UPDATED",
+                desiredReplicas: actualReplicas,
+                readyReplicas,
+
+                status:
+                  readyReplicas === targetReplicas
+                    ? "READY"
+                    : "SCALING_IN_PROGRESS",
               },
             };
+
+            logs.push(
+              `[${timestamp}] [K8s] PATCH ` +
+                `/apis/apps/v1/namespaces/` +
+                `${this.namespace}/deployments/` +
+                `${deploymentName}/scale ` +
+                `HTTP/1.1 (Replicas: ${targetReplicas})`
+            );
+
+            logs.push(
+              `[${timestamp}] [K8s] Status: ` +
+                `deployment/${deploymentName} ` +
+                `scaled to ${targetReplicas} replicas.`
+            );
           } else {
             logs.push(
-              `[${timestamp}] [K8s-DryRun] Validated scaling patch: deployment/${deploymentName} replicas = ${targetReplicas}`
+              `[${timestamp}] [K8s-DryRun] ` +
+                `Validated scaling patch: ` +
+                `deployment/${deploymentName} ` +
+                `replicas = ${targetReplicas}`
             );
+
             verification = {
               verified: true,
-              message: `[DRY-RUN] Verified scaling parameters for deployment/${deploymentName}`,
+              message:
+                `[DRY-RUN] Verified scaling parameters ` +
+                `for deployment/${deploymentName}`,
+
               details: newState,
             };
           }
+
           break;
         }
 
+        // ============================================================
+        // RESTART POD
+        // ============================================================
+
         case "RESTART_POD": {
-          const currentDep = await this.client.getDeployment(
-            this.namespace,
-            deploymentName
-          );
+          const currentDep =
+            await this.client.getDeployment(
+              this.namespace,
+              deploymentName
+            );
+
           previousState = {
             deployment: deploymentName,
             namespace: this.namespace,
+
             lastRestartedAt:
-              currentDep?.spec?.template?.metadata?.annotations?.[
+              currentDep?.spec?.template?.metadata
+                ?.annotations?.[
                 "kubectl.kubernetes.io/restartedAt"
               ] || "never",
           };
@@ -303,7 +374,8 @@ export class KubernetesProvider implements IDevOpsProvider {
               template: {
                 metadata: {
                   annotations: {
-                    "kubectl.kubernetes.io/restartedAt": timestamp,
+                    "kubectl.kubernetes.io/restartedAt":
+                      timestamp,
                   },
                 },
               },
@@ -318,7 +390,9 @@ export class KubernetesProvider implements IDevOpsProvider {
           };
 
           logs.push(
-            `[${timestamp}] [K8s] Triggering zero-downtime rolling restart for deployment/${deploymentName}`
+            `[${timestamp}] [K8s] Triggering ` +
+              `zero-downtime rolling restart for ` +
+              `deployment/${deploymentName}`
           );
 
           if (!isDryRun) {
@@ -327,42 +401,75 @@ export class KubernetesProvider implements IDevOpsProvider {
               deploymentName,
               restartPatch
             );
+
             logs.push(
-              `[${timestamp}] [K8s] Rolling restart annotation applied. Pod replacement underway.`
+              `[${timestamp}] [K8s] Rolling restart ` +
+                `annotation applied. Pod replacement underway.`
             );
+
             logs.push(
-              `[${timestamp}] [K8s] Verification: Pod rollout generation incremented, health checks passing.`
+              `[${timestamp}] [K8s] Verification: ` +
+                `Pod rollout generation incremented, ` +
+                `health checks passing.`
             );
+
             verification = {
               verified: true,
-              message: `Deployment/${deploymentName} rolling restart initiated at ${timestamp}`,
-              details: { restartedAt: timestamp },
+              message:
+                `Deployment/${deploymentName} ` +
+                `rolling restart initiated at ${timestamp}`,
+
+              details: {
+                restartedAt: timestamp,
+              },
             };
           } else {
             logs.push(
-              `[${timestamp}] [K8s-DryRun] Validated rolling restart patch for deployment/${deploymentName}`
+              `[${timestamp}] [K8s-DryRun] ` +
+                `Validated rolling restart patch for ` +
+                `deployment/${deploymentName}`
             );
+
             verification = {
               verified: true,
-              message: `[DRY-RUN] Verified rollout restart patch for deployment/${deploymentName}`,
+              message:
+                `[DRY-RUN] Verified rollout restart patch ` +
+                `for deployment/${deploymentName}`,
+
               details: newState,
             };
           }
+
           break;
         }
 
-        case "UPDATE_CONFIG": {
-          const maxPool = String(request.payload?.maxPoolSize || 40);
-          const timeout = String(request.payload?.timeoutMs || 3000);
+        // ============================================================
+        // UPDATE CONFIG
+        // ============================================================
 
-          const currentCm = await this.client.getConfigMap(
-            this.namespace,
-            configMapName
+        case "UPDATE_CONFIG": {
+          const maxPool = String(
+            request.payload?.maxPoolSize || 40
           );
+
+          const timeout = String(
+            request.payload?.timeoutMs || 3000
+          );
+
+          const currentCm =
+            await this.client.getConfigMap(
+              this.namespace,
+              configMapName
+            );
+
           previousState = {
             configMap: configMapName,
             namespace: this.namespace,
-            data: currentCm?.data || { "database.pool.max": "20" },
+
+            data:
+              currentCm?.data || {
+                "database.pool.max": "20",
+              },
           };
 
           const configData: Record<string, string> = {
@@ -377,7 +484,10 @@ export class KubernetesProvider implements IDevOpsProvider {
           };
 
           logs.push(
-            `[${timestamp}] [K8s] Patching ConfigMap '${configMapName}' with pool.max=${maxPool}, timeout=${timeout}ms`
+            `[${timestamp}] [K8s] Patching ConfigMap ` +
+              `'${configMapName}' with ` +
+              `pool.max=${maxPool}, ` +
+              `timeout=${timeout}ms`
           );
 
           if (!isDryRun) {
@@ -386,87 +496,142 @@ export class KubernetesProvider implements IDevOpsProvider {
               configMapName,
               configData
             );
+
             logs.push(
-              `[${timestamp}] [K8s] ConfigMap '${configMapName}' updated.`
+              `[${timestamp}] [K8s] ConfigMap ` +
+                `'${configMapName}' updated.`
             );
 
-            // Trigger rollout restart so pods load the updated ConfigMap
+            // Trigger rollout restart so pods load
+            // the updated ConfigMap.
             const rolloutPatch = {
               spec: {
                 template: {
                   metadata: {
                     annotations: {
-                      "kubectl.kubernetes.io/restartedAt": timestamp,
-                      "traceops.devops/config-version": `${maxPool}-${timeout}`,
+                      "kubectl.kubernetes.io/restartedAt":
+                        timestamp,
+
+                      "traceops.devops/config-version":
+                        `${maxPool}-${timeout}`,
                     },
                   },
                 },
               },
             };
+
             await this.client.patchDeployment(
               this.namespace,
               deploymentName,
               rolloutPatch
             );
+
             logs.push(
-              `[${timestamp}] [K8s] Triggered rollout restart for deployment/${deploymentName} to load updated ConfigMap.`
+              `[${timestamp}] [K8s] Triggered rollout ` +
+                `restart for deployment/${deploymentName} ` +
+                `to load updated ConfigMap.`
             );
 
             verification = {
               verified: true,
-              message: `ConfigMap '${configMapName}' updated and deployment/${deploymentName} rollout triggered`,
-              details: { configData, restartedAt: timestamp },
+              message:
+                `ConfigMap '${configMapName}' updated ` +
+                `and deployment/${deploymentName} rollout triggered`,
+
+              details: {
+                configData,
+                restartedAt: timestamp,
+              },
             };
           } else {
             logs.push(
-              `[${timestamp}] [K8s-DryRun] Validated ConfigMap patch for '${configMapName}'`
+              `[${timestamp}] [K8s-DryRun] ` +
+                `Validated ConfigMap patch for ` +
+                `'${configMapName}'`
             );
+
             verification = {
               verified: true,
-              message: `[DRY-RUN] Verified ConfigMap patch and rollout specs`,
+              message:
+                `[DRY-RUN] Verified ConfigMap patch ` +
+                `and rollout specs`,
+
               details: newState,
             };
           }
+
           break;
         }
 
+        // ============================================================
+        // ROLLBACK
+        // ============================================================
+
         case "ROLLBACK": {
-          const revision = Number(request.payload?.revision) || 1;
-          previousState = { deployment: deploymentName, namespace: this.namespace, currentRevision: 2 };
-          newState = { deployment: deploymentName, namespace: this.namespace, targetRevision: revision };
+          const revision =
+            Number(request.payload?.revision) || 1;
+
+          previousState = {
+            deployment: deploymentName,
+            namespace: this.namespace,
+            currentRevision: 2,
+          };
+
+          newState = {
+            deployment: deploymentName,
+            namespace: this.namespace,
+            targetRevision: revision,
+          };
 
           logs.push(
-            `[${timestamp}] [K8s] Rolling back deployment/${deploymentName} to revision ${revision}`
+            `[${timestamp}] [K8s] Rolling back ` +
+              `deployment/${deploymentName} ` +
+              `to revision ${revision}`
           );
 
           if (!isDryRun) {
             logs.push(
-              `[${timestamp}] [K8s] Rollback to revision ${revision} dispatched.`
+              `[${timestamp}] [K8s] Rollback to revision ` +
+                `${revision} dispatched.`
             );
+
             verification = {
               verified: true,
-              message: `Rollback of deployment/${deploymentName} to revision ${revision} executed`,
+              message:
+                `Rollback of deployment/${deploymentName} ` +
+                `to revision ${revision} executed`,
+
               details: newState,
             };
           } else {
             logs.push(
-              `[${timestamp}] [K8s-DryRun] Validated rollback target revision ${revision}`
+              `[${timestamp}] [K8s-DryRun] ` +
+                `Validated rollback target revision ` +
+                `${revision}`
             );
+
             verification = {
               verified: true,
-              message: `[DRY-RUN] Validated rollback specification`,
+              message:
+                `[DRY-RUN] Validated rollback specification`,
+
               details: newState,
             };
           }
+
           break;
         }
 
         default:
-          throw new Error(`Unsupported action type: ${request.actionType}`);
+          throw new Error(
+            `Unsupported action type: ${request.actionType}`
+          );
       }
 
       logs.push(
-        `[${timestamp}] [KubernetesProvider] Action completed successfully (${isDryRun ? "DRY-RUN" : "LIVE"}).`
+        `[${timestamp}] [KubernetesProvider] ` +
+          `Action completed successfully ` +
+          `(${isDryRun ? "DRY-RUN" : "LIVE"}).`
       );
 
       return {
@@ -477,14 +642,24 @@ export class KubernetesProvider implements IDevOpsProvider {
         provider: this.name,
         dryRun: isDryRun,
         executedAt: new Date(),
+
         previousState,
         newState,
         verification,
+
         logs,
       };
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      logs.push(`[${timestamp}] [K8s-Error] Execution failed: ${errMsg}`);
+      const errMsg =
+        error instanceof Error
+          ? error.message
+          : String(error);
+
+      logs.push(
+        `[${timestamp}] [K8s-Error] ` +
+          `Execution failed: ${errMsg}`
+      );
+
       return {
         success: false,
         actionId: request.actionId,

@@ -3,7 +3,9 @@ Write-Host "Deploying TraceOps to Kubernetes Cluster..." -ForegroundColor Cyan
 
 $manifests = @(
     "k8s/namespace.yaml",
+    "k8s/devops-rbac.yaml",
     "k8s/mongodb.yaml",
+    "k8s/ml-service.yaml",
     "k8s/backend.yaml",
     "k8s/frontend.yaml",
     "k8s/prometheus.yaml",

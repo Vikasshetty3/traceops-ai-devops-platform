@@ -187,7 +187,12 @@ export const App: React.FC = () => {
     await loadAllData();
   };
 
-  const handleApproveAction = async (id: string) => {
+  const handleProposeAction = async (data: Record<string, unknown>) => {
+    await api.proposeDevOpsAction(data);
+    await loadAllData();
+  };
+
+    const handleApproveAction = async (id: string) => {
     await api.approveDevOpsAction(id);
     await loadAllData();
   };
@@ -352,6 +357,7 @@ export const App: React.FC = () => {
                 devopsActions={devopsActions}
                 onRunExperiment={handleRunExperiment}
                 onApproveAction={handleApproveAction}
+                onProposeAction={handleProposeAction}
                 onRejectAction={handleRejectAction}
                 onExecuteAction={handleExecuteAction}
               />

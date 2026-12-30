@@ -1,10 +1,10 @@
 import fs from "fs";
 import path from "path";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import { CodeRepair, ICodeRepair, IValidationStageResult } from "../models/CodeRepair";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export class ValidationService {
   /**
@@ -101,7 +101,7 @@ export class ValidationService {
           output += `✓ ${file} JSON syntax valid\n`;
         } else if (ext === ".js") {
           // Node syntax check
-          await execAsync(`node --check "${fullPath}"`, { timeout: 5000 });
+          await execFileAsync("node", ["--check", fullPath], { timeout: 5000, windowsHide: true });
           output += `✓ ${file} JavaScript syntax valid\n`;
         } else if (ext === ".ts") {
           // Verify TS structure / basic syntax
@@ -140,10 +140,7 @@ export class ValidationService {
       const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
       if (pkg.scripts && pkg.scripts.build && pkg.scripts.build !== "echo no build") {
         // Run build in workspace
-        const { stdout, stderr } = await execAsync("npm run build", {
-          cwd: workspacePath,
-          timeout: 20000,
-        });
+        const { stdout, stderr } = await this.runSandboxCommand(workspacePath, "npm run build");
         return {
           stage: "BUILD",
           command: "npm run build",
@@ -180,10 +177,7 @@ export class ValidationService {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
       if (pkg.scripts && pkg.scripts.test && !pkg.scripts.test.includes("no test specified")) {
-        const { stdout, stderr } = await execAsync("npm test", {
-          cwd: workspacePath,
-          timeout: 20000,
-        });
+        const { stdout, stderr } = await this.runSandboxCommand(workspacePath, "npm test");
         return {
           stage: "TEST",
           command: "npm test",
@@ -208,6 +202,49 @@ export class ValidationService {
         durationMs: Date.now() - startTime,
       };
     }
+  }
+
+
+  /**
+   * Execute untrusted repository scripts in a constrained, disposable Docker container.
+   * The source mount is read-only; commands run against a temporary copy and never
+   * receive the host Docker socket, host credentials, or host filesystem write access.
+   */
+  private static async runSandboxCommand(
+    workspacePath: string,
+    projectCommand: "npm run build" | "npm test"
+  ): Promise<{ stdout: string; stderr: string }> {
+    const dockerBinary = process.platform === "win32" &&
+      fs.existsSync("C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe")
+      ? "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"
+      : "docker";
+
+    const packageLockExists = fs.existsSync(path.join(workspacePath, "package-lock.json"));
+    const installCommand = packageLockExists
+      ? "npm ci --ignore-scripts --no-audit --no-fund"
+      : "npm install --ignore-scripts --no-audit --no-fund";
+    const command = `cp -a /source/. /tmp/workspace/ && cd /tmp/workspace && ${installCommand} && ${projectCommand}`;
+
+    return execFileAsync(dockerBinary, [
+      "run", "--rm",
+      "--network", "bridge",
+      "--memory", "1g",
+      "--cpus", "1",
+      "--pids-limit", "128",
+      "--read-only",
+      "--security-opt", "no-new-privileges",
+      "--cap-drop", "ALL",
+      "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g,mode=1777",
+      "-e", "npm_config_cache=/tmp/npm-cache",
+      "--mount", `type=bind,src=${workspacePath},dst=/source,readonly`,
+      "--workdir", "/tmp/workspace",
+      "node:20-alpine",
+      "sh", "-lc", command,
+    ], {
+      timeout: 120000,
+      maxBuffer: 10 * 1024 * 1024,
+      windowsHide: true,
+    });
   }
 
   private static async runDockerCheck(

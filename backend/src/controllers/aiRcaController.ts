@@ -51,7 +51,7 @@ export const analyzeRCA = async (
 
     if ((input as any).incidentId) {
       await Incident.findOneAndUpdate(
-        { incidentId: (input as any).incidentId },
+        { incidentId: (input as any).incidentId, status: { $in: ["OPEN", "INVESTIGATING"] } },
         { $set: { status: "INVESTIGATING" } }
       );
     }

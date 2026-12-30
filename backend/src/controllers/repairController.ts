@@ -249,9 +249,22 @@ export const approveRepair = async (req: Request, res: Response): Promise<void> 
       return;
     }
 
+    if (repair.approvalStatus !== "PENDING") {
+      res.status(409).json({
+        success: false,
+        message: `Only PENDING repairs can be approved. Current approval status: ${repair.approvalStatus}`,
+      });
+      return;
+    }
+
+    if (typeof approvedBy !== "string" || !approvedBy.trim()) {
+      res.status(400).json({ success: false, message: "approvedBy is required" });
+      return;
+    }
+
     repair.approvalStatus = "APPROVED";
     repair.status = "APPROVED";
-    repair.approvedBy = approvedBy || "DevOps Engineer";
+    repair.approvedBy = approvedBy.trim();
     repair.approvedAt = new Date();
     await repair.save();
 
@@ -287,9 +300,17 @@ export const rejectRepair = async (req: Request, res: Response): Promise<void> =
       return;
     }
 
+    if (repair.approvalStatus !== "PENDING") {
+      res.status(409).json({
+        success: false,
+        message: `Only PENDING repairs can be rejected. Current approval status: ${repair.approvalStatus}`,
+      });
+      return;
+    }
+
     repair.approvalStatus = "REJECTED";
     repair.status = "REJECTED";
-    repair.rejectionReason = reason || "Rejected by user";
+    repair.rejectionReason = typeof reason === "string" && reason.trim() ? reason.trim() : "Rejected by user";
     await repair.save();
 
     res.status(200).json({

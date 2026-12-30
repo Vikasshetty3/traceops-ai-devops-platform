@@ -8,6 +8,11 @@ import { SafetyGate } from "./safetyGate";
 import { SimulationProvider } from "./providers/simulationProvider";
 import { KubernetesProvider } from "./providers/kubernetesProvider";
 
+console.log(
+  "[DevOpsAdapter] DEVOPS_PROVIDER at module load:",
+  process.env.DEVOPS_PROVIDER
+);
+
 export class DevOpsAdapter {
   private static provider: IDevOpsProvider =
     process.env.DEVOPS_PROVIDER === "kubernetes"

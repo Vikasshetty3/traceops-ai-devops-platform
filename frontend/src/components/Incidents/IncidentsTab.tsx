@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import type { Incident, MLPredictionData } from "../../types";
 import { StatusBadge } from "../common/StatusBadge";
 import { SectionHeader, EmptyState } from "../common/FeedbackStates";
@@ -24,8 +24,28 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({
   onPredictML,
 }) => {
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(
-    incidents[0] || null
+    incidents.find((i) => i.status !== "RESOLVED") || incidents[0] || null
   );
+  const [incidentFilter, setIncidentFilter] = useState<"ACTIVE" | "ALL" | "RESOLVED">("ACTIVE");
+
+  const activeIncidents = incidents.filter((i) => i.status !== "RESOLVED");
+  const resolvedIncidents = incidents.filter((i) => i.status === "RESOLVED");
+
+  const visibleIncidents =
+    incidentFilter === "ACTIVE" ? activeIncidents :
+    incidentFilter === "RESOLVED" ? resolvedIncidents : incidents;
+
+  useEffect(() => {
+    setSelectedIncident((current) => {
+      if (current) {
+        const refreshed = incidents.find(
+          (i) => i.incidentId === current.incidentId
+        );
+        if (refreshed) return refreshed;
+      }
+      return incidents.find((i) => i.status !== "RESOLVED") || incidents[0] || null;
+    });
+  }, [incidents]);
   const [mlResult, setMlResult] = useState<MLPredictionData | null>(null);
   const [loadingML, setLoadingML] = useState(false);
 
@@ -86,10 +106,47 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({
             }}
           >
             <div style={{ padding: "14px 16px", borderBottom: "1px solid rgba(148, 163, 184, 0.2)", fontWeight: 700, color: "#f8fafc" }}>
-              Incident Queue ({incidents.length})
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+                <span>Incident Queue</span>
+                <div style={{ display: "flex", gap: "6px" }}>
+                  {([
+                    ["ACTIVE", `Active (${activeIncidents.length})`],
+                    ["ALL", `All (${incidents.length})`],
+                    ["RESOLVED", `Resolved (${resolvedIncidents.length})`],
+                  ] as const).map(([filter, label]) => (
+                    <button
+                      key={filter}
+                      onClick={() => {
+                        setIncidentFilter(filter);
+                        const next = filter === "ACTIVE" ? activeIncidents :
+                          filter === "RESOLVED" ? resolvedIncidents : incidents;
+                        if (next.length > 0) {
+                          setSelectedIncident(next[0]);
+                          setMlResult(null);
+                        }
+                      }}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "5px",
+                        border: "1px solid rgba(148,163,184,0.25)",
+                        background: incidentFilter === filter ? "#2563eb" : "#1e293b",
+                        color: "#fff",
+                        fontSize: "12px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
             <div>
-              {incidents.map((inc) => {
+              {visibleIncidents.length === 0 ? (
+                <div style={{ padding: "24px", color: "#94a3b8", textAlign: "center" }}>
+                  {incidentFilter === "ACTIVE" ? "No active incidents. All services are currently resolved." : "No incidents in this view."}
+                </div>
+              ) : visibleIncidents.map((inc) => {
                 const isSelected = selectedIncident?.incidentId === inc.incidentId;
                 return (
                   <div
@@ -312,3 +369,6 @@ export const IncidentsTab: React.FC<IncidentsTabProps> = ({
     </div>
   );
 };
+
+
+

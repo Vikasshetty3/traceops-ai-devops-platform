@@ -37,3 +37,13 @@ coverage/
 *.lcov
 data/projects/
 scratch/
+
+*.tar
+docker-compose.yml.backup
+
+# Local backups and generated workspace data
+*.backup
+*.backup.*
+*.before-*.backup
+*.tar
+data/workspaces/

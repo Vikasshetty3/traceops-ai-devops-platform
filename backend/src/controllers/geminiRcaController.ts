@@ -59,7 +59,7 @@ export const analyzeGeminiRCA = async (
     // If an incident exists, update its status
     if (input.incidentId) {
       await Incident.findOneAndUpdate(
-        { incidentId: input.incidentId },
+        { incidentId: input.incidentId, status: { $in: ["OPEN", "INVESTIGATING"] } },
         { $set: { status: "INVESTIGATING" } }
       );
     }

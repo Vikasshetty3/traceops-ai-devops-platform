@@ -248,6 +248,7 @@ async function runTests() {
   console.log(`\n========================================`);
   console.log(`Integration Test Summary: ${passed}/${total} PASSED`);
   console.log(`========================================\n`);
+  if (passed !== total) process.exitCode = 1;
 }
 
 runTests();

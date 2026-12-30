@@ -47,6 +47,7 @@ export class ProjectAnalyzerService {
     const zip = new AdmZip(zipBuffer);
     const zipEntries = zip.getEntries();
     const extractedPaths: string[] = [];
+    let totalUncompressedBytes = 0;
 
     if (zipEntries.length > this.MAX_FILES) {
       throw new Error(`Archive exceeds maximum file limit of ${this.MAX_FILES} entries.`);
@@ -55,11 +56,23 @@ export class ProjectAnalyzerService {
     const resolvedTarget = path.resolve(targetDir);
 
     for (const entry of zipEntries) {
-      // Zip slip security check
-      const safeRelative = entry.entryName.replace(/^(\.\.[\/\\])+/, "");
-      const fullPath = path.resolve(resolvedTarget, safeRelative);
+      const entrySize = Number(entry.header.size || 0);
+      if (entrySize > this.MAX_FILE_SIZE_BYTES * 5) {
+        throw new Error(`Archive entry exceeds maximum uncompressed size: ${entry.entryName}`);
+      }
+      totalUncompressedBytes += entrySize;
+      if (totalUncompressedBytes > 250 * 1024 * 1024) {
+        throw new Error("Archive exceeds maximum total uncompressed size of 250MB.");
+      }
 
-      if (!fullPath.startsWith(resolvedTarget)) {
+      // Reject absolute paths and traversal using path-relative containment checks.
+      const normalizedEntry = entry.entryName.replace(/\\/g, "/");
+      if (path.posix.isAbsolute(normalizedEntry) || /^[a-zA-Z]:/.test(normalizedEntry)) {
+        throw new Error(`Security Exception: Absolute archive path rejected: ${entry.entryName}`);
+      }
+      const fullPath = path.resolve(resolvedTarget, normalizedEntry);
+      const relative = path.relative(resolvedTarget, fullPath);
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
         throw new Error(`Security Exception: Path traversal attempt detected in entry: ${entry.entryName}`);
       }
 
@@ -116,6 +129,12 @@ export class ProjectAnalyzerService {
         if (entry.isDirectory()) {
           scanDir(full);
         } else if (entry.isFile()) {
+          if (totalFiles >= this.MAX_FILES) {
+            throw new Error(
+              `Project exceeds maximum scan limit of ${this.MAX_FILES} files. ` +
+              `Analysis was stopped to avoid an incomplete or unbounded scan.`
+            );
+          }
           totalFiles++;
           filesList.push(full);
         }
@@ -133,6 +152,8 @@ export class ProjectAnalyzerService {
 
     // 1. Inspect package manifests, configurations & source files
     for (const filePath of filesList) {
+      const fileStat = fs.statSync(filePath);
+      if (fileStat.size > this.MAX_FILE_SIZE_BYTES) continue;
       const fileName = path.basename(filePath).toLowerCase();
       const relPath = path.relative(dirPath, filePath);
 
@@ -166,7 +187,7 @@ export class ProjectAnalyzerService {
           const serviceName = serviceDir === "." ? (pkg.name || projectName) : path.basename(serviceDir);
           const serviceType = allDeps.react || allDeps.vue || allDeps.next ? "frontend" : "backend-service";
           
-          if (!detectedServices.some((s) => s.name.toLowerCase() === serviceName.toLowerCase())) {
+          if (!detectedServices.some((s) => this.normalizeServiceKey(s.name) === this.normalizeServiceKey(serviceName))) {
             detectedServices.push({
               name: this.formatServiceName(serviceName),
               type: serviceType,
@@ -193,6 +214,24 @@ export class ProjectAnalyzerService {
           if (content.includes("redis")) databasesSet.add("Redis");
           if (content.includes("psycopg2")) databasesSet.add("PostgreSQL");
         } catch {}
+      }
+
+      // Go modules
+      if (fileName === "go.mod") {
+        languagesSet.add("Go");
+        buildToolsSet.add("Go Modules");
+        const serviceDir = path.dirname(relPath);
+        if (serviceDir !== ".") {
+          const serviceName = this.formatServiceName(path.basename(serviceDir));
+          if (!detectedServices.some((service) => this.normalizeServiceKey(service.name) === this.normalizeServiceKey(serviceName))) {
+            detectedServices.push({
+              name: serviceName,
+              type: "backend-service",
+              path: serviceDir,
+              description: `Go module service discovered from ${relPath}`,
+            });
+          }
+        }
       }
 
       // Java Maven / Gradle
@@ -224,37 +263,76 @@ export class ProjectAnalyzerService {
         containerSet.add("Docker Compose");
         try {
           const compose = fs.readFileSync(filePath, "utf8");
-          // Simple regex to parse services from compose
-          const serviceMatches = compose.match(/^[ \t]{2}([a-zA-Z0-9_-]+):/gm);
-          if (serviceMatches) {
-            for (const match of serviceMatches) {
-              const svcName = match.trim().replace(":", "");
-              if (!["version", "services", "networks", "volumes"].includes(svcName)) {
-                if (!detectedServices.some((s) => s.name.toLowerCase() === svcName.toLowerCase())) {
-                  detectedServices.push({
-                    name: this.formatServiceName(svcName),
-                    type: "microservice",
-                    path: relPath,
-                    description: `Containerized service defined in ${fileName}`,
-                  });
-                }
-              }
+          // Extract only direct children of the top-level `services:` block.
+          // A broad two-space regex also captures network and volume names as services.
+          const composeLines = compose.split(/\r?\n/);
+          let insideServices = false;
+          for (const composeLine of composeLines) {
+            if (/^services:\s*(?:#.*)?$/.test(composeLine)) {
+              insideServices = true;
+              continue;
+            }
+            if (insideServices && /^[^\s#][^:]*:\s*(?:#.*)?$/.test(composeLine)) {
+              insideServices = false;
+            }
+            if (!insideServices) continue;
+
+            const serviceMatch = composeLine.match(/^  ([a-zA-Z0-9_-]+):\s*(?:#.*)?$/);
+            if (!serviceMatch) continue;
+            const svcName = serviceMatch[1];
+            if (!detectedServices.some((service) => this.normalizeServiceKey(service.name) === this.normalizeServiceKey(svcName))) {
+              detectedServices.push({
+                name: this.formatServiceName(svcName),
+                type: "microservice",
+                path: relPath,
+                description: `Containerized service defined in ${fileName}`,
+              });
             }
           }
         } catch {}
       }
 
-      // Kubernetes
+      // Kubernetes: detect manifests and discover workload resources.
       if (
-        relPath.includes("k8s") ||
-        relPath.includes("helm") ||
+        relPath.toLowerCase().includes("k8s") ||
+        relPath.toLowerCase().includes("kubernetes") ||
+        relPath.toLowerCase().includes("helm") ||
         fileName.includes("deployment.yaml") ||
         fileName.includes("deployment.yml") ||
         fileName.includes("ingress.yaml") ||
-        fileName.includes("service.yaml")
+        fileName.includes("ingress.yml") ||
+        fileName.includes("service.yaml") ||
+        fileName.includes("service.yml")
       ) {
         k8sDetected = true;
         containerSet.add("Kubernetes");
+
+        if (fileName.endsWith(".yaml") || fileName.endsWith(".yml")) {
+          try {
+            const manifest = fs.readFileSync(filePath, "utf8");
+            const documents = manifest.split(/^---\s*$/m);
+            for (const document of documents) {
+              const kindMatch = document.match(/^kind:\s*["']?(Deployment|StatefulSet|DaemonSet)["']?\s*$/mi);
+              if (!kindMatch) continue;
+
+              const metadataMatch = document.match(/^metadata:\s*\n((?:^[ \t]+.*(?:\n|$))*)/m);
+              const nameMatch = metadataMatch?.[1].match(/^\s+name:\s*["']?([a-zA-Z0-9][a-zA-Z0-9._-]*)["']?\s*$/m);
+              if (!nameMatch) continue;
+
+              const resourceName = nameMatch[1];
+              if (!detectedServices.some((service) => this.normalizeServiceKey(service.name) === this.normalizeServiceKey(resourceName))) {
+                detectedServices.push({
+                  name: this.formatServiceName(resourceName),
+                  type: "microservice",
+                  path: relPath,
+                  description: `${kindMatch[1]} workload discovered in Kubernetes manifest`,
+                });
+              }
+            }
+          } catch {
+            // Keep technology detection even when a manifest cannot be read.
+          }
+        }
       }
 
       // CI/CD
@@ -320,11 +398,12 @@ export class ProjectAnalyzerService {
           // Check Latency / Response Time
           // e.g. "Checkout API must respond within 2.0 seconds" or "latency under 1.5s"
           const latencyMatch = line.match(
-            /(?:latency|response time|respond within|p95|p99)[^\.\n]*(?:<|<=|under|within|below|less than)\s*([0-9\.]+)\s*(s|sec|seconds|ms|milliseconds)/i
+            /(?:latency|response time|respond within|p95|p99)[^\.\n]*(<=|<|under|within|below|less than)\s*([0-9\.]+)\s*(s|sec|seconds|ms|milliseconds)/i
           );
           if (latencyMatch) {
-            let val = parseFloat(latencyMatch[1]);
-            const unit = latencyMatch[2].toLowerCase();
+            const operator = this.normalizeRequirementOperator(latencyMatch[1]);
+            let val = parseFloat(latencyMatch[2]);
+            const unit = latencyMatch[3].toLowerCase();
             if (unit.startsWith("ms")) val = val / 1000;
 
             const serviceName = this.matchServiceForText(line, detectedServices);
@@ -338,7 +417,7 @@ export class ProjectAnalyzerService {
               service: serviceName,
               category: "performance",
               metric: "p95_latency",
-              operator: "<",
+              operator,
               threshold: val,
               unit: "seconds",
               priority: val <= 1.0 ? "CRITICAL" : "HIGH",
@@ -352,10 +431,11 @@ export class ProjectAnalyzerService {
           // Check Error Rate
           // e.g. "error rate must stay below 0.1%"
           const errorMatch = line.match(
-            /(?:error rate|errors|failure rate)[^\.\n]*(?:<|<=|under|below|less than)\s*([0-9\.]+)\s*%/i
+            /(?:error rate|errors|failure rate)[^\.\n]*(<=|<|under|below|less than)\s*([0-9\.]+)\s*%/i
           );
           if (errorMatch) {
-            const val = parseFloat(errorMatch[1]);
+            const operator = this.normalizeRequirementOperator(errorMatch[1]);
+            const val = parseFloat(errorMatch[2]);
             const serviceName = this.matchServiceForText(line, detectedServices);
             const reqId = `REQ-${projectId.substring(0, 8).toUpperCase()}-${String(reqIndex++).padStart(3, "0")}`;
 
@@ -367,7 +447,7 @@ export class ProjectAnalyzerService {
               service: serviceName,
               category: "reliability",
               metric: "error_rate",
-              operator: "<",
+              operator,
               threshold: val,
               unit: "%",
               priority: "CRITICAL",
@@ -381,10 +461,11 @@ export class ProjectAnalyzerService {
           // Check Availability / Uptime
           // e.g. "Availability must be at least 99.9%"
           const availMatch = line.match(
-            /(?:availability|uptime)[^\.\n]*(?:>=|>|at least|above|minimum)\s*([0-9\.]+)\s*%/i
+            /(?:availability|uptime)[^\.\n]*(>=|>|at least|above|minimum)\s*([0-9\.]+)\s*%/i
           );
           if (availMatch) {
-            const val = parseFloat(availMatch[1]);
+            const operator = this.normalizeAvailabilityOperator(availMatch[1]);
+            const val = parseFloat(availMatch[2]);
             const serviceName = this.matchServiceForText(line, detectedServices);
             const reqId = `REQ-${projectId.substring(0, 8).toUpperCase()}-${String(reqIndex++).padStart(3, "0")}`;
 
@@ -396,7 +477,7 @@ export class ProjectAnalyzerService {
               service: serviceName,
               category: "availability",
               metric: "availability",
-              operator: ">=",
+              operator,
               threshold: val,
               unit: "%",
               priority: "CRITICAL",
@@ -603,6 +684,9 @@ export class ProjectAnalyzerService {
     return project;
   }
 
+  private static normalizeServiceKey(name: string): string {
+    return name.toLowerCase().replace(/[-_]/g, "");
+  }
   private static formatServiceName(name: string): string {
     return name
       .replace(/[-_]/g, " ")
@@ -611,13 +695,41 @@ export class ProjectAnalyzerService {
       .join("");
   }
 
+  private static normalizeRequirementOperator(rawOperator: string): "<" | "<=" {
+    const normalized = rawOperator.trim().toLowerCase();
+    return normalized === "<=" || normalized === "within" ? "<=" : "<";
+  }
+
+  private static normalizeAvailabilityOperator(rawOperator: string): ">" | ">=" {
+    const normalized = rawOperator.trim().toLowerCase();
+    return normalized === ">" || normalized === "above" ? ">" : ">=";
+  }
+
   private static matchServiceForText(text: string, services: IProjectService[]): string {
     const lower = text.toLowerCase();
     for (const svc of services) {
-      if (lower.includes(svc.name.toLowerCase())) {
-        return svc.name;
+      const candidates = new Set<string>();
+      for (const rawValue of [svc.name, path.basename(svc.path || "")]) {
+        const normalized = rawValue
+          .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+          .replace(/[-_]/g, " ")
+          .toLowerCase()
+          .trim()
+          .replace(/\s+/g, " ");
+        if (normalized.length > 3) candidates.add(normalized);
+
+        const stem = normalized.replace(/\s*(service|api|worker|app)$/i, "").trim();
+        if (stem.length > 3) candidates.add(stem);
+      }
+
+      for (const candidate of candidates) {
+        const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const matcher = new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, "i");
+        if (matcher.test(lower)) return svc.name;
       }
     }
-    return services[0]?.name || "CoreService";
+
+    // Never silently attach an unscoped requirement to an arbitrary first service.
+    return "Unassigned";
   }
 }

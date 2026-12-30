@@ -124,8 +124,21 @@ export const approveDevOpsAction = async (
       return;
     }
 
+    if (action.status !== "PROPOSED") {
+      res.status(409).json({
+        success: false,
+        message: `Only PROPOSED actions can be approved. Current status: ${action.status}`,
+      });
+      return;
+    }
+
+    if (typeof approvedBy !== "string" || !approvedBy.trim()) {
+      res.status(400).json({ success: false, message: "approvedBy is required" });
+      return;
+    }
+
     action.status = "APPROVED";
-    action.approvedBy = approvedBy || "DevOps Admin";
+    action.approvedBy = approvedBy.trim();
     action.approvedAt = new Date();
     action.executionLogs.push(
       `[${new Date().toISOString()}] Approved by ${action.approvedBy}. Safety gate unlocked for execution.`
@@ -163,6 +176,14 @@ export const rejectDevOpsAction = async (
       res.status(404).json({
         success: false,
         message: "DevOps action not found",
+      });
+      return;
+    }
+
+    if (action.status !== "PROPOSED") {
+      res.status(409).json({
+        success: false,
+        message: `Only PROPOSED actions can be rejected. Current status: ${action.status}`,
       });
       return;
     }
@@ -255,3 +276,14 @@ export const executeDevOpsAction = async (
   }
 };
 
+export const getDevOpsProvider = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  res.status(200).json({
+    success: true,
+    provider: DevOpsAdapter.getProviderName(),
+    environmentProvider: process.env.DEVOPS_PROVIDER,
+    namespace: process.env.KUBERNETES_NAMESPACE,
+  });
+};

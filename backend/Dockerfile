@@ -1,11 +1,14 @@
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
-# Copy backend package manifests for dependency installation
-COPY backend/package*.json ./backend/
+# The DevOps adapter is a sibling of backend, so its dependencies must also
+# be resolvable from /app/node_modules during TypeScript compilation and runtime.
+COPY package*.json ./
+RUN npm ci
 
-# Install backend dependencies
+# Install backend-specific dependencies
+COPY backend/package*.json ./backend/
 WORKDIR /app/backend
 RUN npm ci
 
@@ -21,17 +24,21 @@ WORKDIR /app/backend
 RUN npm run build
 
 
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 # Install git, curl, and certificates for repository acquisition
 RUN apk add --no-cache git curl ca-certificates docker-cli
 
+WORKDIR /app
+
+# Install root-level dependencies required by sibling DevOps adapter modules.
+COPY package*.json ./
+RUN npm ci --omit=dev
+
 WORKDIR /app/backend
 
-# Copy backend package manifests
+# Install backend-specific production dependencies
 COPY backend/package*.json ./
-
-# Install production dependencies
 RUN npm ci --omit=dev
 
 # Copy compiled JavaScript output

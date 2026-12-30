@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { randomUUID } from "crypto";
 import { Incident } from "../models/Incident";
 
 export const getIncidents = async (
@@ -68,6 +69,7 @@ export const createIncident = async (
   try {
     const {
       incidentId,
+      projectId,
       requirementId,
       sloId,
       service,
@@ -95,10 +97,11 @@ export const createIncident = async (
       return;
     }
 
-    const incId = incidentId || `INC-${Date.now().toString().slice(-4)}`;
+    const incId = incidentId || `INC-${randomUUID()}`;
 
     const incident = await Incident.create({
       incidentId: incId,
+      projectId,
       requirementId,
       sloId,
       service,
@@ -110,17 +113,8 @@ export const createIncident = async (
       message:
         message ||
         `SLO breach on ${service} (${metric}: ${actualValue} vs target ${threshold})`,
-      logs: logs || [
-        `[${new Date().toISOString()}] Warning: Threshold exceeded for metric ${metric} on service ${service}.`,
-        `[${new Date().toISOString()}] Active connection count saturated.`,
-      ],
-      metrics: metrics || {
-        cpuUsage: 92,
-        memoryUsage: 60,
-        errorRate: 2.0,
-        latency: actualValue,
-        deploymentChanged: false,
-      },
+      logs: Array.isArray(logs) ? logs : [],
+      metrics: metrics && typeof metrics === "object" ? metrics : {},
     });
 
     res.status(201).json({
@@ -144,11 +138,43 @@ export const updateIncident = async (
   try {
     const id = String(req.params.id);
 
+    const updates: Record<string, unknown> = {};
+    const allowedStatuses = ["OPEN", "INVESTIGATING", "RESOLVED"];
+    const allowedSeverities = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+
+    if (req.body.status !== undefined) {
+      if (!allowedStatuses.includes(String(req.body.status))) {
+        res.status(400).json({ success: false, message: "Invalid incident status" });
+        return;
+      }
+      updates.status = req.body.status;
+      if (req.body.status === "RESOLVED") updates.resolvedAt = new Date();
+    }
+    if (req.body.severity !== undefined) {
+      if (!allowedSeverities.includes(String(req.body.severity))) {
+        res.status(400).json({ success: false, message: "Invalid incident severity" });
+        return;
+      }
+      updates.severity = req.body.severity;
+    }
+    if (typeof req.body.message === "string") updates.message = req.body.message;
+    if (Array.isArray(req.body.logs) && req.body.logs.every((line: unknown) => typeof line === "string")) {
+      updates.logs = req.body.logs;
+    }
+    if (req.body.metrics && typeof req.body.metrics === "object" && !Array.isArray(req.body.metrics)) {
+      updates.metrics = req.body.metrics;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      res.status(400).json({ success: false, message: "No valid incident fields supplied for update" });
+      return;
+    }
+
     const incident = await Incident.findOneAndUpdate(
       {
         $or: [{ incidentId: id }, { _id: id.match(/^[0-9a-fA-F]{24}$/) ? id : undefined }],
       },
-      req.body,
+      { $set: updates },
       { new: true, runValidators: true }
     );
 

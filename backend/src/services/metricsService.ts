@@ -67,20 +67,69 @@ export class MetricsService {
   }
 
   public static getServiceMetrics(service: string): ServiceMetricSnapshot | undefined {
-    return serviceTelemetry[service];
+    const key = Object.keys(serviceTelemetry).find((name) => name.toLowerCase() === service.trim().toLowerCase());
+    return key ? serviceTelemetry[key] : undefined;
   }
 
   public static getServiceMetric(service: string): ServiceMetricSnapshot | undefined {
-    return serviceTelemetry[service];
+    return this.getServiceMetrics(service);
+  }
+
+  public static ingestTelemetry(payload: {
+    service: string;
+    p95Latency: number;
+    cpuUsage: number;
+    memoryUsage: number;
+    errorRate: number;
+    requestRate: number;
+    deploymentChanged?: boolean;
+  }): ServiceMetricSnapshot {
+    const service = payload.service.trim();
+    if (!service || service.length > 100) {
+      throw new Error("service must be a non-empty name of at most 100 characters");
+    }
+
+    const numericFields: Array<keyof typeof payload> = [
+      "p95Latency", "cpuUsage", "memoryUsage", "errorRate", "requestRate",
+    ];
+    for (const field of numericFields) {
+      const value = payload[field];
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+        throw new Error(`${field} must be a finite non-negative number`);
+      }
+    }
+    if (payload.cpuUsage > 100 || payload.memoryUsage > 100 || payload.errorRate > 100) {
+      throw new Error("cpuUsage, memoryUsage and errorRate must be between 0 and 100");
+    }
+    if (payload.deploymentChanged !== undefined && typeof payload.deploymentChanged !== "boolean") {
+      throw new Error("deploymentChanged must be a boolean when supplied");
+    }
+
+    const status: ServiceMetricSnapshot["status"] =
+      payload.p95Latency >= 5 || payload.errorRate >= 5 || payload.cpuUsage >= 95 || payload.memoryUsage >= 95
+        ? "CRITICAL"
+        : payload.p95Latency >= 2 || payload.errorRate >= 0.5 || payload.cpuUsage >= 85 || payload.memoryUsage >= 85
+          ? "DEGRADED"
+          : "HEALTHY";
+
+    return this.updateServiceMetrics(service, {
+      ...payload,
+      status,
+      deploymentChanged: payload.deploymentChanged ?? false,
+    });
   }
 
   public static updateServiceMetrics(
     service: string,
     updates: Partial<ServiceMetricSnapshot>
   ): ServiceMetricSnapshot {
-    const existing = serviceTelemetry[service] || {
-      service,
-      status: "HEALTHY",
+    const existingKey = Object.keys(serviceTelemetry).find(
+      (name) => name.toLowerCase() === service.trim().toLowerCase()
+    );
+    const key = existingKey || service.trim();
+    const existing = serviceTelemetry[key] || {
+      service: key,
+      status: "HEALTHY" as const,
       p95Latency: 0.5,
       cpuUsage: 50,
       memoryUsage: 50,
@@ -90,13 +139,14 @@ export class MetricsService {
       lastUpdated: new Date(),
     };
 
-    serviceTelemetry[service] = {
+    serviceTelemetry[key] = {
       ...existing,
       ...updates,
+      service: key,
       lastUpdated: new Date(),
     };
 
-    return serviceTelemetry[service];
+    return serviceTelemetry[key];
   }
 
   public static triggerSpike(service = "Checkout"): ServiceMetricSnapshot {
@@ -129,6 +179,10 @@ export class MetricsService {
     return this.normalizeService(service);
   }
 
+  private static escapePrometheusLabel(value: string): string {
+    return value.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/"/g, '\\"');
+  }
+
   public static toPrometheusFormat(): string {
     const metrics = this.getAllServiceMetrics();
     const lines: string[] = [
@@ -138,7 +192,7 @@ export class MetricsService {
 
     for (const m of metrics) {
       lines.push(
-        `http_request_duration_seconds{service="${m.service}"} ${m.p95Latency}`
+        `http_request_duration_seconds{service="${this.escapePrometheusLabel(m.service)}"} ${m.p95Latency}`
       );
     }
 
@@ -146,7 +200,7 @@ export class MetricsService {
     lines.push("# TYPE service_cpu_utilization_percent gauge");
     for (const m of metrics) {
       lines.push(
-        `service_cpu_utilization_percent{service="${m.service}"} ${m.cpuUsage}`
+        `service_cpu_utilization_percent{service="${this.escapePrometheusLabel(m.service)}"} ${m.cpuUsage}`
       );
     }
 
@@ -154,7 +208,7 @@ export class MetricsService {
     lines.push("# TYPE service_error_rate_percent gauge");
     for (const m of metrics) {
       lines.push(
-        `service_error_rate_percent{service="${m.service}"} ${m.errorRate}`
+        `service_error_rate_percent{service="${this.escapePrometheusLabel(m.service)}"} ${m.errorRate}`
       );
     }
 
