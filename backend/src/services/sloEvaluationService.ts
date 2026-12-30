@@ -44,14 +44,19 @@ export class SLOEvaluationService {
         compliant = actualValue >= threshold;
         break;
       case "=":
-      case "==" as any:
         compliant = actualValue === threshold;
         break;
       default:
         compliant = false;
     }
 
-    const margin = Number((actualValue - threshold).toFixed(4));
+    const margin = Number((
+      slo.operator === "<" || slo.operator === "<="
+        ? threshold - actualValue
+        : slo.operator === ">" || slo.operator === ">="
+          ? actualValue - threshold
+          : -Math.abs(actualValue - threshold)
+    ).toFixed(4));
 
     return {
       sloId: slo.sloId,
@@ -91,7 +96,9 @@ export class SLOEvaluationService {
 
     for (const slo of slos) {
       const metricKey = `${slo.service}_${slo.metric}`;
-      const val = metricsMap[metricKey] !== undefined ? metricsMap[metricKey] : metricsMap[slo.metric];
+      // Never fall back to a service-agnostic metric value: that can evaluate
+      // one service's telemetry against every service's SLO.
+      const val = metricsMap[metricKey];
       if (val === undefined) {
         continue;
       }

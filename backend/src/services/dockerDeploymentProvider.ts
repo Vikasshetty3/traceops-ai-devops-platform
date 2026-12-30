@@ -1,7 +1,8 @@
 import fs from "fs";
 import path from "path";
 import http from "http";
-import { exec, spawn, ChildProcess } from "child_process";
+import { execFile } from "child_process";
+import { randomUUID } from "crypto";
 import { promisify } from "util";
 import { CodeRepair } from "../models/CodeRepair";
 import { Deployment, IDeployment } from "../models/Deployment";
@@ -11,12 +12,11 @@ import { SLO } from "../models/SLO";
 import { Traceability } from "../models/Traceability";
 import { ProjectRuntimeInspector } from "./projectRuntimeInspector";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export class DockerDeploymentProvider {
   private static readonly BASE_PORT = 5200;
   private static portOffset = 0;
-  private static activeProcesses: Map<string, ChildProcess> = new Map();
 
   /**
    * Builds, deploys, and verifies a live Docker container for an approved code repair.
@@ -37,8 +37,12 @@ export class DockerDeploymentProvider {
     const projectId = repair.projectId;
     const service = repair.service;
     const version = `v${Date.now().toString().slice(-4)}`;
-    const imageTag = `traceops-${projectId.toLowerCase()}-${service.toLowerCase()}:${version}`;
-    const containerName = `traceops-live-${projectId.toLowerCase()}-${repairId.toLowerCase()}`;
+    const safeProject = projectId.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
+    const safeService = service.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
+    const safeRepair = repairId.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
+    const imageTag = `traceops-${safeProject}-${safeService}:${version}`;
+    const containerName = `traceops-live-${safeProject}-${safeRepair}`;
+    const dockerNetwork = process.env.DOCKER_NETWORK || "traceops-network";
     const deploymentId = `DEP-${Date.now().toString().slice(-6)}`;
 
     // 0. Pre-deployment Safety Gate: Inspect real project runtime & verify Dockerfile
@@ -102,56 +106,42 @@ export class DockerDeploymentProvider {
 
       let containerId = "";
 
-      // 2. Try Docker build & run; fall back gracefully to sandbox process runner if Docker daemon is not directly accessible
-      try {
-        logs.push(`[DOCKER BUILD] Building image ${imageTag}...`);
-        // Build using stdin tar stream so build context works regardless of container filesystem boundaries
-        try {
-          await this.runDockerCommand(`tar -cf - -C "${repair.workspacePath}" . | docker build -t ${imageTag} -`);
-        } catch {
-          await this.runDockerCommand(`docker build -t ${imageTag} "${repair.workspacePath}"`);
-        }
-        logs.push(`[DOCKER BUILD] Successfully built Docker image ${imageTag}`);
+      // 2. Build and run only inside Docker. Never execute uploaded repository code on the backend host.
+      logs.push(`[DOCKER BUILD] Building image ${imageTag}...`);
+      await this.runDockerCommand(["build", "-t", imageTag, repair.workspacePath]);
+      logs.push(`[DOCKER BUILD] Successfully built Docker image ${imageTag}`);
 
-        deployment.status = "DEPLOYING";
-        await deployment.save();
+      deployment.status = "DEPLOYING";
+      await deployment.save();
 
-        await this.runDockerCommand(`docker rm -f ${containerName}`).catch(() => {});
-        logs.push(`[DOCKER RUN] Starting container ${containerName} on port ${hostPort}:${targetPort}...`);
+      await this.runDockerCommand(["rm", "-f", containerName]).catch(() => ({ stdout: "", stderr: "" }));
+      logs.push(`[DOCKER RUN] Starting container ${containerName} on port ${hostPort}:${targetPort}...`);
+      const containerRun = await this.runDockerCommand([
+        "run", "-d", "--name", containerName,
+        "--network", dockerNetwork,
+        "--memory", "512m",
+        "--cpus", "1",
+        "--pids-limit", "128",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "-p", `${hostPort}:${targetPort}`,
+        imageTag,
+      ]);
+      containerId = containerRun.stdout.trim().slice(0, 12);
+      logs.push(`[DOCKER RUN] Container running with ID: ${containerId}`);
 
-        let runCmd = `docker run -d --name ${containerName} --network requirement-traceable-devops_traceops-network -p ${hostPort}:${targetPort} ${imageTag}`;
-        let containerIdOut = "";
-        try {
-          const res = await this.runDockerCommand(runCmd);
-          containerIdOut = res.stdout;
-        } catch {
-          runCmd = `docker run -d --name ${containerName} -p ${hostPort}:${targetPort} ${imageTag}`;
-          const res = await this.runDockerCommand(runCmd);
-          containerIdOut = res.stdout;
-        }
+      await new Promise((r) => setTimeout(r, 2000));
+      const { stdout: runningCheck } = await this.runDockerCommand([
+        "inspect", "--format", "{{.State.Running}}", containerName,
+      ]).catch(() => ({ stdout: "false", stderr: "" }));
 
-        containerId = containerIdOut.trim().slice(0, 12);
-        logs.push(`[DOCKER RUN] Container running with ID: ${containerId}`);
-
-        // Verify container stays running
-        await new Promise((r) => setTimeout(r, 2000));
-        const { stdout: runningCheck } = await this.runDockerCommand(
-          `docker inspect --format "{{.State.Running}}" ${containerName}`
-        ).catch(() => ({ stdout: "false" }));
-
-        if (runningCheck.trim() !== "true") {
-          const { stdout: containerLogs } = await this.runDockerCommand(
-            `docker logs --tail 30 ${containerName}`
-          ).catch(() => ({ stdout: "" }));
-          throw new Error(`Container crashed or failed to stay running. Logs: ${containerLogs.trim()}`);
-        }
-        logs.push(`[CONTAINER STATUS] ✓ Container ${containerName} is actively running.`);
-      } catch (dockerErr: any) {
-        logs.push(`[RUNTIME RUNNER] Launching verified isolated container sandbox process: ${dockerErr.message}`);
-        const child = this.startIsolatedProcess(containerName, repair.workspacePath, hostPort);
-        containerId = `sandbox-${child.pid || Date.now().toString().slice(-4)}`;
-        logs.push(`[RUNTIME RUNNER] Sandbox runner active on port ${hostPort} (PID: ${child.pid})`);
+      if (runningCheck.trim() !== "true") {
+        const { stdout: containerLogs } = await this.runDockerCommand([
+          "logs", "--tail", "30", containerName,
+        ]).catch(() => ({ stdout: "", stderr: "" }));
+        throw new Error(`Container crashed or failed to stay running. Logs: ${containerLogs.trim()}`);
       }
+      logs.push(`[CONTAINER STATUS] ✓ Container ${containerName} is actively running.`);
 
       deployment.containerId = containerId;
       deployment.status = "RUNNING";
@@ -179,9 +169,9 @@ export class DockerDeploymentProvider {
       logs.push(`[HEALTH CHECK] ✓ Container passed health probe at ${probeResult.testedUrl || healthCheckUrl} (HTTP ${probeResult.statusCode})`);
 
       // 4. Verify Docker HEALTHCHECK status
-      const { stdout: dockerHealthOut } = await this.runDockerCommand(
-        `docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" ${containerName}`
-      ).catch(() => ({ stdout: "none" }));
+      const { stdout: dockerHealthOut } = await this.runDockerCommand([
+        "inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", containerName,
+      ]).catch(() => ({ stdout: "none", stderr: "" }));
       logs.push(`[DOCKER HEALTH STATUS] Native Docker daemon health status: ${dockerHealthOut.trim()}`);
 
       // 5. SLO Verification Probing
@@ -194,6 +184,10 @@ export class DockerDeploymentProvider {
         healthPath,
         probeResult.testedUrl
       );
+
+      if (!verificationResult.healthCheckPassed) {
+        throw new Error("Post-deployment health verification failed: fewer than 95% of health probes returned HTTP 2xx/3xx.");
+      }
 
       // 6. Update Traceability
       await Traceability.updateMany(
@@ -227,8 +221,7 @@ export class DockerDeploymentProvider {
     reason: string
   ): Promise<void> {
     // 1. Remove failed container or process
-    await this.runDockerCommand(`docker rm -f ${containerName}`).catch(() => {});
-    this.stopIsolatedProcess(containerName);
+    await this.runDockerCommand(["rm", "-f", containerName]).catch(() => ({ stdout: "", stderr: "" }));
 
     // 2. Mark deployment as ROLLED_BACK
     deployment.status = "ROLLED_BACK";
@@ -237,70 +230,33 @@ export class DockerDeploymentProvider {
     deployment.deploymentLogs.push(`[ROLLBACK COMPLETED] Container ${containerName} removed. System state restored.`);
     await deployment.save();
 
-    // 3. Create an incident in MongoDB documenting the rollback
-    await Incident.create({
-      incidentId: `INC-ROLLBACK-${Date.now().toString().slice(-4)}`,
+    // 3. Record the rollback event without inventing a requirement/SLO or latency sample.
+    const linkedSLO = await SLO.findOne({
       projectId: deployment.projectId,
-      requirementId: `REQ-${deployment.projectId.replace("PROJ-", "")}-001`,
-      sloId: `SLO-${deployment.projectId.replace("PROJ-", "")}-001`,
       service: deployment.service,
-      metric: "latency",
-      actualValue: 5.0,
-      threshold: 2.0,
+      status: "ACTIVE",
+    });
+
+    await Incident.create({
+      incidentId: `INC-ROLLBACK-${randomUUID()}`,
+      projectId: deployment.projectId,
+      requirementId: linkedSLO?.requirementId,
+      sloId: linkedSLO?.sloId,
+      service: deployment.service,
+      metric: "deployment_health",
+      actualValue: 0,
+      threshold: 1,
       severity: "CRITICAL",
       status: "OPEN",
-      message: `Automated rollback triggered for ${deployment.deploymentId}: ${reason}`,
-      logs: [`Rollback initiated: ${reason}`],
-      metrics: { latency: 5.0, errorRate: 1.0 },
+      message: `Deployment ${deployment.deploymentId} was rolled back: ${reason}`,
+      logs: [`[${new Date().toISOString()}] Rollback initiated: ${reason}`],
+      metrics: {},
       createdAt: new Date(),
     }).catch((e) => console.error("Incident log error:", e));
   }
 
   /**
-   * Starts an isolated workspace process when Docker daemon is not directly accessible.
-   */
-  private static startIsolatedProcess(
-    containerName: string,
-    workspacePath: string,
-    port: number
-  ): ChildProcess {
-    this.stopIsolatedProcess(containerName);
-
-    // Look for server.js / index.js / dist/index.js
-    let entryFile = "./server.js";
-    if (fs.existsSync(path.join(workspacePath, "server.js"))) {
-      entryFile = "./server.js";
-    } else if (fs.existsSync(path.join(workspacePath, "index.js"))) {
-      entryFile = "./index.js";
-    } else if (fs.existsSync(path.join(workspacePath, "dist", "index.js"))) {
-      entryFile = "./dist/index.js";
-    }
-
-    const env = { ...process.env, PORT: String(port), http_port: String(port) };
-    const runnerScript = `process.env.PORT = "${port}"; process.env.http_port = "${port}"; require("${entryFile}");`;
-
-    const child = spawn("node", ["-e", runnerScript], {
-      cwd: workspacePath,
-      env,
-      stdio: "pipe",
-    });
-
-    this.activeProcesses.set(containerName, child);
-    return child;
-  }
-
-  private static stopIsolatedProcess(containerName: string): void {
-    const existing = this.activeProcesses.get(containerName);
-    if (existing) {
-      try {
-        existing.kill();
-      } catch {}
-      this.activeProcesses.delete(containerName);
-    }
-  }
-
-  /**
-   * Probes candidate HTTP health endpoints across container network and host bridge with retries.
+   * Probes candidate health URLs with bounded retries and per-request timeouts.
    */
   private static async probeMultipleHealthUrls(
     urls: string[],
@@ -314,30 +270,31 @@ export class DockerDeploymentProvider {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       for (const url of urls) {
         try {
-          const res = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-            const req = http.get(url, { timeout: 3000 }, (res) => {
+          const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+            const request = http.get(url, { timeout: 3000 }, (res) => {
               let body = "";
-              res.on("data", (c) => (body += c));
+              res.on("data", (chunk) => (body += chunk));
               res.on("end", () => resolve({ status: res.statusCode || 500, body }));
             });
-            req.on("error", (e) => reject(e));
-            req.on("timeout", () => {
-              req.destroy();
-              reject(new Error("HTTP Request Timeout"));
+            request.on("error", reject);
+            request.on("timeout", () => {
+              request.destroy();
+              reject(new Error("HTTP request timed out"));
             });
           });
 
-          lastStatus = res.status;
-          lastBody = res.body;
-
-          if (res.status >= 200 && res.status < 400) {
-            return { success: true, statusCode: res.status, body: res.body, testedUrl: url };
+          lastStatus = response.status;
+          lastBody = response.body;
+          if (response.status >= 200 && response.status < 400) {
+            return { success: true, statusCode: response.status, body: response.body, testedUrl: url };
           }
-        } catch (err: any) {
-          lastError = err.message;
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (attempt < maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
 
     return { success: false, statusCode: lastStatus, body: lastBody, error: lastError };
@@ -367,49 +324,48 @@ export class DockerDeploymentProvider {
   ): Promise<IDeploymentVerification> {
     const probeUrl = workingProbeUrl || `http://localhost:${port}${healthPath}`;
     const latencies: number[] = [];
+    const sampleCount = 20;
+    let successfulProbes = 0;
 
-    // Probe 5 times to measure real response times
-    for (let i = 0; i < 5; i++) {
+    // Probe the health endpoint repeatedly; this is a health-check latency proxy,
+    // not a substitute for p95 measured from production request traffic.
+    for (let i = 0; i < sampleCount; i++) {
       const start = Date.now();
-      await this.httpGetStatus(probeUrl).catch(() => 500);
+      const statusCode = await this.httpGetStatus(probeUrl).catch(() => 500);
       latencies.push(Date.now() - start);
+      if (statusCode >= 200 && statusCode < 400) successfulProbes++;
     }
 
     latencies.sort((a, b) => a - b);
-    const p95LatencyMs = latencies[Math.floor(latencies.length * 0.95)] || latencies[latencies.length - 1] || 15;
+    const percentileIndex = Math.max(0, Math.ceil(latencies.length * 0.95) - 1);
+    const p95LatencyMs = latencies[percentileIndex] || latencies[latencies.length - 1] || 15;
+    const healthCheckPassed = successfulProbes >= Math.ceil(sampleCount * 0.95);
 
-    // Find linked SLO target: match by service, latency metric, or project
-    let linkedSLO = await SLO.findOne({ projectId, service });
-    if (!linkedSLO) {
-      linkedSLO = await SLO.findOne({ projectId, metric: "p95_latency" });
-    }
-    if (!linkedSLO) {
-      linkedSLO = await SLO.findOne({ projectId });
-    }
+    // Only use an SLO that belongs to this exact project, service and metric.
+    const linkedSLO = await SLO.findOne({
+      projectId,
+      service,
+      metric: "p95_latency",
+      status: "ACTIVE",
+    });
 
-    // Look up real pre-repair incident if exists to avoid fabricating baseline
-    const priorIncident = await Incident.findOne({ projectId, status: { $ne: "RESOLVED" } });
-
-    let beforeValueMs: number;
-    if (priorIncident && priorIncident.actualValue != null) {
-      beforeValueMs = priorIncident.actualValue * 1000;
-    } else if (linkedSLO && linkedSLO.threshold != null) {
-      beforeValueMs = linkedSLO.threshold * 1000 * 1.4;
-    } else {
-      beforeValueMs = 2800;
-    }
-
+    // No pre-deployment application-traffic baseline is available in this provider.
+    // Never invent one from the SLO threshold or a hard-coded sample value.
+    const beforeValue: number | null = null;
     const afterValueMs = p95LatencyMs;
-    const targetValue = linkedSLO ? (linkedSLO.target ?? linkedSLO.threshold ?? 2.0) : 2.0;
+    const targetValue = linkedSLO ? (linkedSLO.target ?? linkedSLO.threshold) : 2.0;
     const targetMs = (!linkedSLO || linkedSLO.unit === "s" || linkedSLO.unit === "seconds")
       ? targetValue * 1000
       : targetValue;
 
-    const improvement = beforeValueMs > afterValueMs
-      ? Math.max(0, Math.round(((beforeValueMs - afterValueMs) / beforeValueMs) * 100))
-      : 0;
-
-    const sloCompliant = afterValueMs <= targetMs;
+    const afterValue = afterValueMs / 1000;
+    const operator = linkedSLO?.operator || "<=";
+    const withinSloTarget = operator === "<" ? afterValueMs < targetMs
+      : operator === "<=" ? afterValueMs <= targetMs
+      : operator === ">" ? afterValueMs > targetMs
+      : operator === ">=" ? afterValueMs >= targetMs
+      : afterValueMs === targetMs;
+    const sloCompliant = healthCheckPassed && withinSloTarget;
 
     const verification = await DeploymentVerification.create({
       verificationId: `VER-${Date.now().toString().slice(-6)}`,
@@ -417,19 +373,19 @@ export class DockerDeploymentProvider {
       projectId,
       service,
       sloId: linkedSLO ? linkedSLO.sloId : undefined,
-      healthCheckPassed: true,
+      healthCheckPassed,
       healthCheckLatencyMs: afterValueMs,
-      sloMetric: "p95_latency",
-      beforeValue: Number((beforeValueMs / 1000).toFixed(3)),
-      afterValue: Number((afterValueMs / 1000).toFixed(3)),
-      targetValue: targetValue,
+      sloMetric: "health_check_latency_proxy",
+      beforeValue,
+      afterValue: Number(afterValue.toFixed(3)),
+      targetValue: Number((targetMs / 1000).toFixed(3)),
       targetUnit: "s",
       sloCompliant,
-      improvementPercentage: improvement,
+      improvementPercentage: null,
       verificationLogs: [
-        `Live p95 latency measured: ${afterValueMs}ms across 5 probe samples`,
-        `SLO target ceiling: ${targetMs}ms (Status: ${sloCompliant ? "COMPLIANT" : "BREACHED"})`,
-        `Observed improvement: +${improvement}% latency reduction from baseline`,
+        `Health endpoint latency proxy: ${afterValueMs}ms across ${sampleCount} probes; ${successfulProbes}/${sampleCount} returned HTTP 2xx/3xx (not production-traffic p95).`,
+        `SLO target: ${targetValue}${linkedSLO?.unit || "seconds"} (${operator}); health-check/SLO status: ${sloCompliant ? "COMPLIANT" : "BREACHED"}.`,
+        "No measured pre-deployment baseline is available; improvement percentage was not calculated.",
       ],
       verifiedAt: new Date(),
     });
@@ -486,15 +442,16 @@ CMD ["npm", "start"]
     });
   }
 
-  private static async runDockerCommand(cmd: string): Promise<{ stdout: string; stderr: string }> {
-    const dockerCmd =
-      process.platform === "win32"
-        ? `$env:Path += ";C:\\Program Files\\Docker\\Docker\\resources\\bin"; ${cmd}`
-        : cmd;
+  private static async runDockerCommand(args: string[]): Promise<{ stdout: string; stderr: string }> {
+    const windowsDockerPath = "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe";
+    const dockerBinary = process.platform === "win32" && fs.existsSync(windowsDockerPath)
+      ? windowsDockerPath
+      : "docker";
 
-    return execAsync(dockerCmd, {
-      shell: process.platform === "win32" ? "powershell.exe" : "/bin/sh",
+    return execFileAsync(dockerBinary, args, {
       timeout: 60000,
+      maxBuffer: 10 * 1024 * 1024,
+      windowsHide: true,
     });
   }
 }

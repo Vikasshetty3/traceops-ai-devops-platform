@@ -43,7 +43,10 @@ Base URL: `http://localhost:5000/api`
 - `POST /api/devops/execute/:id` — Execute approved action against target service.
 
 ## Observability & Prometheus
-- `GET /api/metrics` — JSON live metrics for services.
-- `GET /api/metrics/spike` — Trigger simulated performance spike.
-- `GET /api/metrics/normalize` — Normalize service performance.
-- `GET /metrics` — Prometheus standard text scrape endpoint.
+- `GET /api/metrics` — Current telemetry snapshots for services.
+- `GET /api/metrics/:service` — Current telemetry for one service.
+- `POST /api/metrics/spike` — Trigger a demo performance spike and evaluate active SLOs.
+- `POST /api/metrics/normalize` — Restore demo metrics and resolve recovered SLO incidents.
+- `POST /api/metrics/evaluate` — Evaluate current telemetry against active SLOs.
+- `POST /api/metrics/ingest` — Ingest an external service telemetry snapshot; production requires `x-metrics-token`.
+- `GET /api/metrics/prometheus` and `GET /metrics` — Prometheus text exposition endpoints.

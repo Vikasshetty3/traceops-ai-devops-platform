@@ -673,30 +673,30 @@ export const RepairTab: React.FC<RepairTabProps> = ({ initialProjectId }) => {
                   {currentVerification ? (
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "14px", background: "#0f172a", padding: "16px", borderRadius: "8px", marginBottom: "16px" }}>
                       <div>
-                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>PRE-REPAIR LATENCY</span>
+                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>PRE-DEPLOYMENT BASELINE</span>
                         <span style={{ fontSize: "20px", fontWeight: "700", color: "#f87171" }}>
                           {currentVerification.beforeValue != null ? `${currentVerification.beforeValue}s` : "No measurement available"}
                         </span>
-                        <span style={{ fontSize: "11px", color: "#ef4444", display: "block" }}>SLO VIOLATION</span>
+                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>BASELINE NOT RECORDED</span>
                       </div>
 
                       <div>
-                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>POST-REPAIR LATENCY</span>
+                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>POST-DEPLOYMENT HEALTH CHECK</span>
                         <span style={{ fontSize: "20px", fontWeight: "700", color: "#4ade80" }}>
                           {currentVerification.afterValue != null ? `${currentVerification.afterValue}s` : "No measurement available"}
                         </span>
                         <span style={{ fontSize: "11px", color: "#22c55e", display: "block" }}>
-                          {currentVerification.sloCompliant ? "SLO COMPLIANT" : "SLO NON-COMPLIANT"}
-                          {currentVerification.targetValue != null ? ` (Target < ${currentVerification.targetValue}s)` : ""}
+                          {currentVerification.sloCompliant ? "WITHIN CONFIGURED THRESHOLD" : "THRESHOLD BREACHED"}
+                          {currentVerification.targetValue != null ? ` (Threshold: ${currentVerification.targetValue}s)` : ""}
                         </span>
                       </div>
 
                       <div>
-                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>MEASURED IMPROVEMENT</span>
+                        <span style={{ fontSize: "11px", color: "#94a3b8", display: "block" }}>PERFORMANCE COMPARISON</span>
                         <span style={{ fontSize: "20px", fontWeight: "700", color: "#38bdf8" }}>
-                          {currentVerification.improvementPercentage != null ? `+${currentVerification.improvementPercentage}%` : "No measurement available"}
+                          {currentVerification.improvementPercentage != null ? `+${currentVerification.improvementPercentage}%` : "Not calculated"}
                         </span>
-                        <span style={{ fontSize: "11px", color: "#60a5fa", display: "block" }}>Health Probes Verified</span>
+                        <span style={{ fontSize: "11px", color: "#60a5fa", display: "block" }}>Health-check probes verified; no pre-deployment baseline available</span>
                       </div>
                     </div>
                   ) : (
@@ -862,8 +862,8 @@ export const RepairTab: React.FC<RepairTabProps> = ({ initialProjectId }) => {
                           <span style={{ color: "#64748b", textTransform: "uppercase", fontSize: "10px", fontWeight: 700 }}>SLO Result</span>
                           <div style={{ color: "#34d399", fontWeight: 600, marginTop: "2px" }}>
                             {currentVerification ? (
-                              currentVerification.beforeValue != null && currentVerification.afterValue != null ? (
-                                `${currentVerification.beforeValue}s → ${currentVerification.afterValue}s (${currentVerification.improvementPercentage != null ? `+${currentVerification.improvementPercentage}%` : "No improvement calculated"}) ${currentVerification.sloCompliant ? "COMPLIANT" : "NON-COMPLIANT"}`
+                              currentVerification.afterValue != null ? (
+                                `Health check: ${currentVerification.afterValue}s (${currentVerification.improvementPercentage != null ? `+${currentVerification.improvementPercentage}% improvement` : "baseline unavailable; no comparison"}) — ${currentVerification.sloCompliant ? "within threshold" : "threshold breached"}`
                               ) : (
                                 "No measurement available"
                               )

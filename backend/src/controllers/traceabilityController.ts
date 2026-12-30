@@ -81,21 +81,41 @@ export const getFullTraceGraph = async (
       const linkedExperiments = experiments.filter(
         (e) => e.requirementId === reqItem.requirementId
       );
-      const linkedActions = devopsActions.filter(
-        (a) => a.requirementId === reqItem.requirementId || a.service === reqItem.service
-      );
-      const linkedIssues = codeIssues.filter(
-        (ci) => ci.projectId === reqItem.projectId || ci.service === reqItem.service
-      );
-      const linkedRepairs = codeRepairs.filter(
-        (cr) => cr.projectId === reqItem.projectId || cr.service === reqItem.service
-      );
-      const linkedDeployments = deployments.filter(
-        (d) => d.projectId === reqItem.projectId || d.service === reqItem.service
-      );
-      const linkedVerifications = verifications.filter(
-        (v) => v.projectId === reqItem.projectId || v.service === reqItem.service
-      );
+      const linkedActions = devopsActions.filter((a) => {
+  // Direct requirement linkage
+  if (a.requirementId === reqItem.requirementId) {
+    return true;
+  }
+
+  // Indirect linkage through the requirement's RCA
+  if (
+    a.rcaId &&
+    linkedRCAs.some((r) => r.rcaId === a.rcaId)
+  ) {
+    return true;
+  }
+
+  // Indirect linkage through the requirement's experiment
+  if (
+    a.experimentId &&
+    linkedExperiments.some((e) => e.experimentId === a.experimentId)
+  ) {
+    return true;
+  }
+
+  return false;
+});
+      // Both project and service must match. Matching service names alone can
+      // incorrectly pull records from another onboarded project into this graph.
+      const belongsToRequirementService = (item: { projectId?: string; service?: string }) =>
+        item.projectId === reqItem.projectId &&
+        typeof item.service === "string" &&
+        item.service.trim().toLowerCase() === reqItem.service.trim().toLowerCase();
+
+      const linkedIssues = codeIssues.filter(belongsToRequirementService);
+      const linkedRepairs = codeRepairs.filter(belongsToRequirementService);
+      const linkedDeployments = deployments.filter(belongsToRequirementService);
+      const linkedVerifications = verifications.filter(belongsToRequirementService);
 
       return {
         requirement: reqItem,

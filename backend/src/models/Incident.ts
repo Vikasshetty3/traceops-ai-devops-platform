@@ -11,8 +11,8 @@ export interface IIncidentMetrics {
 export interface IIncident extends Document {
   incidentId: string;
   projectId?: string;
-  requirementId: string;
-  sloId: string;
+  requirementId?: string;
+  sloId?: string;
   service: string;
   metric: string;
   actualValue: number;
@@ -41,12 +41,10 @@ const incidentSchema = new Schema<IIncident>(
     },
     requirementId: {
       type: String,
-      required: true,
       trim: true,
     },
     sloId: {
       type: String,
-      required: true,
       trim: true,
     },
     service: {

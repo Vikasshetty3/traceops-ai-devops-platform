@@ -43,6 +43,12 @@ export class CodeRepairService {
       workspaceDir
     );
 
+    if (patchedContent === beforeContent) {
+      throw new Error(
+        `No safe automated patch could be generated for ${issue.category} in ${issue.file}. The source file was left unchanged.`
+      );
+    }
+
     // 4. Write patched file into sandbox workspace
     fs.writeFileSync(targetFilePath, patchedContent, "utf-8");
 
@@ -121,12 +127,20 @@ export class CodeRepairService {
           );
           explanation = "Eliminated CPU-intensive blocking synchronous loop in request handler path to restore sub-second response times.";
           riskLevel = "LOW";
-        } else if (/let\s+leakArray\s*=\s*\[\]/i.test(content)) {
+                } else if (/let\s+leakArray\s*=\s*\[\]/i.test(content)) {
           patchedContent = content.replace(
             /leakArray\.push\(.*?\);/i,
-            `// [TraceOps Autonomous Fix]: Bounded in-memory queue to prevent memory leak\n    if (leakArray.length > 50) leakArray.shift();`
+            `// [TraceOps Autonomous Fix]: Bounded in-memory queue to prevent memory leak
+    if (leakArray.length > 50) leakArray.shift();`
           );
           explanation = "Added bounding logic to in-memory array to eliminate memory leaks and garbage collection pauses.";
+          riskLevel = "LOW";
+        } else if (/setTimeout\s*\(\s*\(\)\s*=>\s*setUploadStep\s*\(/i.test(content)) {
+          patchedContent = content.replace(
+            /setTimeout\s*\(\s*\(\)\s*=>\s*setUploadStep\([^;]*\),\s*\d+\s*\);?/i,
+            ""
+          );
+          explanation = "Removed artificial delayed UI timer from the upload workflow to eliminate unnecessary asynchronous resource retention.";
           riskLevel = "LOW";
         }
         break;
@@ -168,13 +182,31 @@ export class CodeRepairService {
       }
 
       case "SECURITY_VULNERABILITY": {
-        // Replace hardcoded secret with process.env
+        // Only rewrite JavaScript/TypeScript expressions whose syntax is understood.
+        // Do not inject a fallback secret: missing configuration should fail closed.
+        const extension = path.extname(issue.file).toLowerCase();
+        if (![".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"].includes(extension)) {
+          explanation = "No safe language-specific secret replacement is available for this file type.";
+          riskLevel = "HIGH";
+          break;
+        }
+
         patchedContent = content.replace(
-          /(password|secret|api_key|apikey)\s*[:=]\s*["'][^"']+["']/gi,
-          `$1: process.env.SERVICE_SECRET || "traceops_secured_token"`
+          /\b(const|let|var)\s+(password|secret|api_key|apikey)\s*=\s*(["'])[^"']*\3/gi,
+          (_match, declaration, variable) => `${declaration} ${variable} = process.env.SERVICE_SECRET`
         );
-        explanation = "Extracted hardcoded credentials into secure environment variable reference (process.env.SERVICE_SECRET).";
-        riskLevel = "LOW";
+        patchedContent = patchedContent.replace(
+          /\b(password|secret|api_key|apikey)\s*:\s*(["'])[^"']*\2/gi,
+          (_match, property) => `${property}: process.env.SERVICE_SECRET`
+        );
+
+        if (patchedContent !== content) {
+          explanation = "Replaced a hardcoded JavaScript/TypeScript secret with process.env.SERVICE_SECRET; configure the environment variable before running the service.";
+          riskLevel = "MEDIUM";
+        } else {
+          explanation = "No recognised JavaScript/TypeScript hardcoded-secret assignment was found.";
+          riskLevel = "HIGH";
+        }
         break;
       }
 

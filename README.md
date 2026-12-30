@@ -4,6 +4,29 @@ An AI-powered Autonomous DevOps Copilot that connects **Software Requirements �
 
 ---
 
+## Local Setup and Build
+
+Install the root-level dependency first because the backend TypeScript build imports the sibling `devops-adapter` module:
+
+```bash
+npm install
+npm --prefix backend ci
+npm --prefix frontend ci
+npm --prefix ml-service ci
+```
+
+Build each application:
+
+```bash
+npm run build:backend
+npm run build:frontend
+npm run build:ml
+```
+
+On Windows PowerShell, run these commands from the repository root. The backend Dockerfile also installs the root dependency set before compiling sibling modules.
+
+---
+
 ## 🚀 Architecture Overview
 
 ```
@@ -96,10 +119,17 @@ Frontend runs on `http://localhost:5173`.
 
 ## 🧪 Automated Testing
 
-Run the full end-to-end integration test suite validating the entire 10-step pipeline:
+Run the isolated unit tests (no running backend or MongoDB required):
 ```bash
-node tests/run-e2e.js
+npm run test:unit
 ```
+
+Run the full end-to-end suite after the backend and MongoDB are running:
+```bash
+npm test
+```
+
+The E2E runner now returns a non-zero exit code if any test fails.
 
 ---
 
@@ -122,7 +152,9 @@ Services included:
 To deploy onto a Kubernetes cluster (e.g. Minikube or Kind):
 ```bash
 kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/devops-rbac.yaml
 kubectl apply -f k8s/mongodb.yaml
+kubectl apply -f k8s/ml-service.yaml
 kubectl apply -f k8s/backend.yaml
 kubectl apply -f k8s/frontend.yaml
 kubectl apply -f k8s/prometheus.yaml
@@ -131,6 +163,33 @@ kubectl apply -f k8s/services.yaml
 
 ---
 
+## External Telemetry Ingestion
+
+The demo telemetry remains available for local demonstrations. An onboarded service can also push live snapshots to `POST /api/metrics/ingest`. TraceOps validates the payload, updates the Prometheus exporter, evaluates matching active SLOs, and creates or resolves linked incidents.
+
+Example request:
+
+```bash
+curl -X POST http://localhost:5000/api/metrics/ingest \
+  -H "Content-Type: application/json" \
+  -H "x-metrics-token: $METRICS_INGEST_TOKEN" \
+  -d '{"service":"Checkout","p95Latency":2.8,"cpuUsage":92,"memoryUsage":60,"errorRate":2.0,"requestRate":450,"deploymentChanged":false}'
+```
+
+Set a strong `METRICS_INGEST_TOKEN` in the backend environment. In production, ingestion is disabled until this token is configured. Metric units: latency in seconds, CPU/memory/error rate in percent, and request rate in requests per second.
+
+---
+
 ## 📚 API Reference
 
 See [`docs/api-reference.md`](file:///c:/Users/Vikas/Desktop/requirement-traceable-devops/docs/api-reference.md) for full endpoint specifications.
+
+
+## Security boundary
+
+TraceOps is currently intended for a trusted local/demo network. Review [Security Notes](docs/SECURITY_NOTES.md) before exposing it to other users or networks.
+
+
+## Latest implementation fixes
+
+See [Implementation Patch Notes](docs/IMPLEMENTATION_PATCH_NOTES.md) for the source changes, setup commands, verification results, and remaining deployment limitations.

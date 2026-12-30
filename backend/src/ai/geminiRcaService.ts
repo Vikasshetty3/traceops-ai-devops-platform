@@ -107,43 +107,91 @@ Rules:
           .replace(/\s*```$/i, "")
           .trim();
 
-        return JSON.parse(cleaned) as GeminiRCAResult;
+        const parsed = JSON.parse(cleaned) as Partial<GeminiRCAResult>;
+        if (
+          typeof parsed.rootCause === "string" && parsed.rootCause.trim() &&
+          Array.isArray(parsed.evidence) &&
+          typeof parsed.recommendedAction === "string" && parsed.recommendedAction.trim() &&
+          typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
+        ) {
+          return {
+            rootCause: parsed.rootCause.trim(),
+            evidence: parsed.evidence.filter((item): item is string => typeof item === "string").slice(0, 10),
+            confidence: Math.max(0, Math.min(1, parsed.confidence)),
+            recommendedAction: parsed.recommendedAction.trim(),
+          };
+        }
+        throw new Error("Gemini returned an invalid RCA response structure");
       }
     } catch (err) {
       console.warn("Gemini API call failed, using intelligent SRE analyzer fallback:", err);
     }
   }
 
-  // SRE Rule-based fallback for offline/development resilience
+  // Evidence-based fallback for offline/development resilience.
+  // Do not claim a specific root cause unless the supplied telemetry/logs support it.
   const evidence: string[] = [];
-  let rootCause = "Database connection pool exhaustion";
-  let recommendedAction = "Increase database connection pool size from 20 to 40 and enable connection timeout alerts";
-  let confidence = 0.95;
+  let rootCause = "Insufficient evidence to determine the root cause";
+  let recommendedAction = "Collect service logs, dependency health, and recent deployment events before selecting a remediation.";
+  let confidence = 0.2;
 
-  if (input.actualValue > input.threshold) {
-    evidence.push(`${input.metric} (${input.actualValue}) exceeded SLO threshold of ${input.threshold}`);
+  const operatorMatch = input.slo.match(/(<=|>=|<|>|=)/);
+  const operator = operatorMatch?.[1] || ">";
+  const isBreach = operator === "<" ? input.actualValue >= input.threshold
+    : operator === "<=" ? input.actualValue > input.threshold
+    : operator === ">" ? input.actualValue <= input.threshold
+    : operator === ">=" ? input.actualValue < input.threshold
+    : input.actualValue !== input.threshold;
+
+  if (isBreach) {
+    evidence.push(`${input.metric}=${input.actualValue} violates the SLO target ${input.slo} (${input.threshold}).`);
   }
-  if (input.cpuUsage != null && input.cpuUsage > 80) {
-    evidence.push(`High CPU utilization detected at ${input.cpuUsage}%`);
+  if (input.cpuUsage != null && input.cpuUsage > 90) {
+    evidence.push(`High CPU utilization measured at ${input.cpuUsage}%.`);
   }
-  if (input.memoryUsage != null && input.memoryUsage > 80) {
-    evidence.push(`Elevated memory pressure observed at ${input.memoryUsage}%`);
+  if (input.memoryUsage != null && input.memoryUsage > 90) {
+    evidence.push(`High memory utilization measured at ${input.memoryUsage}%.`);
   }
   if (input.errorRate != null && input.errorRate > 0) {
-    evidence.push(`Error rate elevated at ${input.errorRate}%`);
+    evidence.push(`Observed error rate is ${input.errorRate}%.`);
   }
-  if (input.logs && input.logs.length > 0) {
-    evidence.push(...input.logs.slice(0, 3));
+  if (input.deploymentChanged) {
+    evidence.push("A recent deployment change was reported.");
   }
 
-  if (input.logs && input.logs.some((l) => l.toLowerCase().includes("redis") || l.toLowerCase().includes("timeout"))) {
-    rootCause = "Redis cache connection timeout and cluster latency spike";
-    recommendedAction = "Scale Redis replica instances and adjust client socket timeout to 2500ms";
-    confidence = 0.91;
-  } else if (input.cpuUsage != null && input.cpuUsage > 90 && input.service.toLowerCase().includes("auth")) {
-    rootCause = "JWT cryptographic signature verification CPU saturation under traffic spike";
-    recommendedAction = "Scale authentication pod replicas from 2 to 4 and enable JWK caching";
-    confidence = 0.88;
+  const logs = input.logs || [];
+  const hasDatabasePoolEvidence = logs.some((line) =>
+    /database.{0,30}(pool|connection)|connection.{0,30}(pool|exhausted|timeout)/i.test(line)
+  );
+  const hasRedisEvidence = logs.some((line) => /redis.{0,40}(timeout|unavailable|connection)|(?:timeout|unavailable).{0,40}redis/i.test(line));
+
+  if (hasDatabasePoolEvidence) {
+    rootCause = "Database connection pool pressure is indicated by application logs";
+    recommendedAction = "Inspect active and idle database connections, pool limits, and connection acquisition timeouts.";
+    confidence = 0.75;
+    evidence.push("Application logs explicitly reference database connection pool or acquisition pressure.");
+  } else if (hasRedisEvidence) {
+    rootCause = "Redis connectivity or timeout issue is indicated by application logs";
+    recommendedAction = "Check Redis availability, connection saturation, network latency, and client timeout settings.";
+    confidence = 0.75;
+    evidence.push("Application logs explicitly reference Redis connectivity or timeout errors.");
+  } else if (input.cpuUsage != null && input.cpuUsage > 90) {
+    rootCause = "High CPU utilization is a plausible contributor to the observed degradation";
+    recommendedAction = "Inspect CPU profiles and request load; scale only after confirming sustained saturation.";
+    confidence = 0.6;
+  } else if (input.memoryUsage != null && input.memoryUsage > 90) {
+    rootCause = "High memory utilization is a plausible contributor to the observed degradation";
+    recommendedAction = "Inspect heap usage, memory leaks, and container memory limits before resizing resources.";
+    confidence = 0.6;
+  } else if (input.deploymentChanged && isBreach) {
+    rootCause = "A recent deployment is a possible contributor, but causality is not established";
+    recommendedAction = "Compare the deployed version with the previous version and inspect post-deployment logs before rollback.";
+    confidence = 0.45;
+  }
+
+  evidence.push(...logs.slice(0, 3));
+  if (evidence.length === 0) {
+    evidence.push("No supporting log or telemetry evidence was supplied beyond the RCA request fields.");
   }
 
   return {

@@ -1,0 +1,16 @@
+{
+  "dependencies": {
+    "@kubernetes/client-node": "^2.0.1"
+  },
+  "scripts": {
+    "install:all": "npm install && npm --prefix backend ci && npm --prefix frontend ci && npm --prefix ml-service ci",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:ml": "npm --prefix ml-service run build",
+    "test:unit": "node scripts/run-unit-tests.js",
+    "test": "node scripts/run-all-tests.js"
+  },
+  "devDependencies": {
+    "adm-zip": "^0.6.1"
+  }
+}

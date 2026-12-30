@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+﻿import React, { useState } from "react";
 import type { Experiment, DevOpsAction, RCA } from "../../types";
 import { StatusBadge } from "../common/StatusBadge";
 import { SectionHeader, EmptyState } from "../common/FeedbackStates";
@@ -24,6 +24,7 @@ export const RemediationTab: React.FC<RemediationTabProps> = ({
   experiments,
   devopsActions,
   onRunExperiment,
+  onProposeAction,
   onApproveAction,
   onRejectAction,
   onExecuteAction,
@@ -411,6 +412,25 @@ export const RemediationTab: React.FC<RemediationTabProps> = ({
                       Gain: <span style={{ color: "#38bdf8", fontWeight: 700 }}>{exp.improvementPct != null ? `${exp.improvementPct > 0 ? "+" : ""}${exp.improvementPct}%` : "No measurement available"}</span>
                     </div>
                   </div>
+
+                  {exp.result === "PASS" && exp.remediationAction === "Increase DB Connection Pool" && onProposeAction && (
+                    <button
+                      onClick={() => onProposeAction({
+                        experimentId: exp.experimentId,
+                        requirementId: exp.requirementId,
+                        service: exp.service,
+                        actionType: "UPDATE_CONFIG",
+                        description: `Increase database connection pool from ${exp.parameters.currentValue} to ${exp.parameters.proposedValue} based on passing experiment ${exp.experimentId}`,
+                        payload: {
+                          configKey: "database.pool.max",
+                          configValue: String(exp.parameters.proposedValue),
+                        },
+                      })}
+                      style={{ marginTop: "12px", padding: "9px 14px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontWeight: 600 }}
+                    >
+                      Create DevOps Proposal
+                    </button>
+                  )}
                 </div>
               ))
             )}
@@ -420,3 +440,4 @@ export const RemediationTab: React.FC<RemediationTabProps> = ({
     </div>
   );
 };
+

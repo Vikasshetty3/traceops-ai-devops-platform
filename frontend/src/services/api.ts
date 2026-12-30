@@ -15,21 +15,26 @@ import type {
   DeploymentVerification,
   RepairHistory,
 } from "../types";
-
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/$/, "");
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+
+  // Only send JSON Content-Type when a request actually has a body.
+  if (options?.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
   const res = await fetch(url, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers || {}),
-    },
+    headers,
   });
+
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     throw new Error(errBody.message || `HTTP ${res.status}: ${res.statusText}`);
   }
+
   const json = await res.json();
   return (json.data !== undefined ? json.data : json) as T;
 }

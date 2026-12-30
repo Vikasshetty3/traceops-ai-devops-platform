@@ -94,8 +94,9 @@ export type SLO = {
 export type Incident = {
   _id?: string;
   incidentId: string;
-  requirementId: string;
-  sloId: string;
+  projectId?: string;
+  requirementId?: string;
+  sloId?: string;
   service: string;
   metric: string;
   actualValue: number;
@@ -290,12 +291,12 @@ export type DeploymentVerification = {
   healthCheckPassed: boolean;
   healthCheckLatencyMs: number;
   sloMetric: string;
-  beforeValue: number;
+  beforeValue?: number | null;
   afterValue: number;
   targetValue: number;
   targetUnit: string;
   sloCompliant: boolean;
-  improvementPercentage: number;
+  improvementPercentage?: number | null;
   verificationLogs: string[];
   verifiedAt: string;
 };

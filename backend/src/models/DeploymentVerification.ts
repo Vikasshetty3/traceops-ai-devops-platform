@@ -9,12 +9,12 @@ export interface IDeploymentVerification extends Document {
   healthCheckPassed: boolean;
   healthCheckLatencyMs: number;
   sloMetric: string;
-  beforeValue: number;
+  beforeValue?: number | null;
   afterValue: number;
   targetValue: number;
   targetUnit: string;
   sloCompliant: boolean;
-  improvementPercentage: number;
+  improvementPercentage?: number | null;
   verificationLogs: string[];
   verifiedAt: Date;
   createdAt?: Date;
@@ -64,7 +64,7 @@ const deploymentVerificationSchema = new Schema<IDeploymentVerification>(
     },
     beforeValue: {
       type: Number,
-      required: true,
+      default: null,
     },
     afterValue: {
       type: Number,
@@ -84,7 +84,7 @@ const deploymentVerificationSchema = new Schema<IDeploymentVerification>(
     },
     improvementPercentage: {
       type: Number,
-      default: 0,
+      default: null,
     },
     verificationLogs: [{ type: String }],
     verifiedAt: {

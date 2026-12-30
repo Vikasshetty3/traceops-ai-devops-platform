@@ -31,6 +31,7 @@ export class ProjectStorageService {
 
   public static getProjectDir(projectId: string): string {
     this.init();
+    this.assertSafeStorageId(projectId, "projectId");
     const projectDir = path.join(this.PROJECTS_DIR, projectId);
     if (!fs.existsSync(projectDir)) {
       fs.mkdirSync(projectDir, { recursive: true });
@@ -49,7 +50,14 @@ export class ProjectStorageService {
 
   public static getWorkspaceDir(repairId: string): string {
     this.init();
+    this.assertSafeStorageId(repairId, "repairId");
     return path.join(this.WORKSPACES_DIR, repairId);
+  }
+
+  private static assertSafeStorageId(value: string, label: string): void {
+    if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(value)) {
+      throw new Error(`Invalid ${label}; only letters, numbers, hyphens and underscores are allowed.`);
+    }
   }
 
   /**
@@ -129,13 +137,27 @@ export class ProjectStorageService {
    * Safely resolves a relative path within a base directory, preventing path traversal.
    */
   public static safeResolvePath(baseDir: string, relativePath: string): string {
-    const sanitizedRel = relativePath.replace(/^(\.\.[\/\\])+/, "").trim();
-    const resolvedPath = path.resolve(baseDir, sanitizedRel);
-    const resolvedBase = path.resolve(baseDir);
+    if (!relativePath || path.isAbsolute(relativePath) || /^[a-zA-Z]:[\\/]/.test(relativePath)) {
+      throw new Error(`Security Violation: Expected a relative workspace path: ${relativePath}`);
+    }
 
-    if (!resolvedPath.startsWith(resolvedBase)) {
+    const resolvedBase = path.resolve(baseDir);
+    const resolvedPath = path.resolve(resolvedBase, relativePath);
+    const relative = path.relative(resolvedBase, resolvedPath);
+
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       throw new Error(`Security Violation: Path traversal detected outside workspace: ${relativePath}`);
     }
+
+    // Reject symlink components so an in-workspace path cannot escape via a link.
+    let currentPath = resolvedBase;
+    for (const segment of relative.split(path.sep).filter(Boolean)) {
+      currentPath = path.join(currentPath, segment);
+      if (fs.existsSync(currentPath) && fs.lstatSync(currentPath).isSymbolicLink()) {
+        throw new Error(`Security Violation: Symbolic links are not allowed in repair paths: ${relativePath}`);
+      }
+    }
+
     return resolvedPath;
   }
 
@@ -209,21 +231,31 @@ export class ProjectStorageService {
     const zip = typeof zipInput === "string" ? new AdmZip(zipInput) : new AdmZip(zipInput);
     const entries = zip.getEntries();
     const resolvedTarget = path.resolve(targetDir);
+    const maxEntries = 3000;
+    const maxEntryBytes = 25 * 1024 * 1024;
+    const maxTotalBytes = 250 * 1024 * 1024;
+    if (entries.length > maxEntries) {
+      throw new Error(`Archive exceeds maximum entry count of ${maxEntries}.`);
+    }
+    let totalUncompressedBytes = 0;
 
     for (const entry of entries) {
-      const rawName = entry.entryName;
-      // Reject any malicious zip traversal entry
-      if (
-        rawName.includes("..") &&
-        (rawName.includes("../") || rawName.includes("..\\") || rawName.startsWith(".."))
-      ) {
-        throw new Error(`Security Violation: Zip-Slip detected! Path traversal attempt blocked: ${entry.entryName}`);
+      const entrySize = Number(entry.header.size || 0);
+      if (entrySize > maxEntryBytes) {
+        throw new Error(`Archive entry exceeds maximum uncompressed size: ${entry.entryName}`);
+      }
+      totalUncompressedBytes += entrySize;
+      if (totalUncompressedBytes > maxTotalBytes) {
+        throw new Error(`Archive exceeds maximum total uncompressed size of ${maxTotalBytes} bytes.`);
+      }
+      const rawName = entry.entryName.replace(/\\/g, "/");
+      if (path.posix.isAbsolute(rawName) || /^[a-zA-Z]:/.test(rawName)) {
+        throw new Error(`Security Violation: Absolute archive path rejected: ${entry.entryName}`);
       }
 
-      const cleanName = rawName.replace(/^(\.\.[\/\\])+/, "");
-      const fullPath = path.resolve(resolvedTarget, cleanName);
-
-      if (!fullPath.startsWith(resolvedTarget + path.sep) && fullPath !== resolvedTarget) {
+      const fullPath = path.resolve(resolvedTarget, rawName);
+      const relative = path.relative(resolvedTarget, fullPath);
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
         throw new Error(`Security Violation: Zip-Slip detected! Path traversal attempt blocked: ${entry.entryName}`);
       }
 
@@ -313,9 +345,13 @@ export class ProjectStorageService {
       const srcPath = path.join(src, entry.name);
       const destPath = path.join(dest, entry.name);
 
+      if (entry.isSymbolicLink()) {
+        // Never follow source symlinks into locations outside the project tree.
+        continue;
+      }
       if (entry.isDirectory()) {
         this.copyDirectoryRecursive(srcPath, destPath, exclude);
-      } else {
+      } else if (entry.isFile()) {
         fs.copyFileSync(srcPath, destPath);
       }
     }
